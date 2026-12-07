@@ -1,0 +1,167 @@
+"use client";
+
+import Link from "next/link";
+import { use, useEffect, useState, FormEvent } from "react";
+import AdminShell from "../../components/AdminShell";
+
+type Comment = { id:number; comment:string; user_name:string|null; customer_name:string|null };
+type TicketData = {
+  ticket:{ subject:string; message:string; status:string; priority:string|null; category_name:string|null; created_at:string };
+  comments:Comment[];
+};
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
+const STATUSES=["New","Inprogress","On-Hold","Re-Open","Closed"];
+
+function formatDate(value:string) {
+  if (!value) return "—";
+  return new Intl.DateTimeFormat("en", { dateStyle:"medium", timeStyle:"short" }).format(new Date(value));
+}
+
+function htmlToText(value:string) {
+  const parsed = new DOMParser().parseFromString(value, "text/html");
+  parsed.querySelectorAll("script,style").forEach(element=>element.remove());
+  return (parsed.body.innerText||parsed.body.textContent||"").trim();
+}
+
+export default function TicketDetailPage({params}:{params:Promise<{publicId:string}>}) {
+  const {publicId}=use(params);
+  const [data,setData]=useState<TicketData>();
+  const [comment,setComment]=useState("");
+  const [error,setError]=useState("");
+  const [status,setStatus]=useState("");
+  const [canManageTicket,setCanManageTicket]=useState(false);
+  const [loading,setLoading]=useState(true);
+  const [submitting,setSubmitting]=useState(false);
+
+  async function load() {
+    const token=localStorage.getItem("it-helpdesk-token");
+    if(!token){window.location.href="/login";return;}
+    try {
+      const response=await fetch(`${API_URL}/api/tickets/${publicId}`,{headers:{Authorization:`Bearer ${token}`}});
+      if(!response.ok) throw new Error(response.status===404?"Ticket not found.":"Unable to load this ticket.");
+      const detail=await response.json();
+      detail.ticket.message=htmlToText(detail.ticket.message);
+      detail.comments=detail.comments.map((item:Comment)=>({...item,comment:htmlToText(item.comment)}));
+      setData(detail);
+      setStatus(detail.ticket.status);
+      setError("");
+    } catch(cause) {
+      setError(cause instanceof Error?cause.message:"Unable to load this ticket.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(()=>{
+    const rawUser=localStorage.getItem("it-helpdesk-user");
+    if(rawUser){
+      try{
+        const user=JSON.parse(rawUser);
+        setCanManageTicket(
+          localStorage.getItem("it-helpdesk-principal")==="employee"
+          && String(user.role??"").toLowerCase()!=="user"
+        );
+      }catch{}
+    }
+    void load();
+  },[publicId]);
+
+  async function addComment(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const token=localStorage.getItem("it-helpdesk-token");
+    if(!token){window.location.href="/login";return;}
+    setSubmitting(true);
+    setError("");
+    try {
+      const response=await fetch(`${API_URL}/api/tickets/${publicId}/comments`,{
+        method:"POST",
+        headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
+        body:JSON.stringify({comment})
+      });
+      const body=await response.json();
+      if(!response.ok) throw new Error(body.error||"Failed to add comment.");
+      setComment("");
+      await load();
+    } catch(cause) {
+      setError(cause instanceof Error?cause.message:"Failed to add comment.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function updateStatus() {
+    const token=localStorage.getItem("it-helpdesk-token");
+    if(!token){window.location.href="/login";return;}
+    setSubmitting(true);
+    setError("");
+    try {
+      const response=await fetch(`${API_URL}/api/tickets/${publicId}/status`,{
+        method:"PATCH",
+        headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
+        body:JSON.stringify({status})
+      });
+      const body=await response.json();
+      if(!response.ok) throw new Error(body.error||"Failed to update status.");
+      await load();
+    } catch(cause) {
+      setError(cause instanceof Error?cause.message:"Failed to update status.");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <AdminShell title={publicId}>
+      <div className="ticket-detail-page">
+        <div className="ticket-detail-back"><Link className="text-action" href="/tickets">← Back to tickets</Link></div>
+        {error&&<div className="dashboard-alert" role="alert">{error}</div>}
+        {loading&&!data&&<div className="role-panel ticket-detail-loading">Loading ticket details…</div>}
+        {data&&<>
+          <section className="role-panel ticket-detail-summary">
+            <div className="ticket-detail-title">
+              <div>
+                <p className="eyebrow">{publicId} · {data.ticket.category_name??"General"}</p>
+                <h1>{data.ticket.subject}</h1>
+              </div>
+              <span className={`status-pill status-${data.ticket.status.toLowerCase().replace(/[^a-z]/g,"")}`}>{data.ticket.status}</span>
+            </div>
+            <p className="ticket-detail-message">{data.ticket.message}</p>
+            <div className="ticket-detail-meta">
+              <span>Priority <strong>{data.ticket.priority??"Medium"}</strong></span>
+              <span>Created <strong>{formatDate(data.ticket.created_at)}</strong></span>
+            </div>
+            {canManageTicket&&<div className="ticket-status-controls">
+              <label>
+                <span>Update status</span>
+                <select value={status} onChange={event=>setStatus(event.target.value)}>{STATUSES.map(value=><option key={value}>{value}</option>)}</select>
+              </label>
+              <button type="button" onClick={updateStatus} disabled={submitting||status===data.ticket.status}>{submitting?"Saving…":"Save status"}</button>
+              <Link className="ticket-cancel-action" href="/tickets/assign">Manage assignment</Link>
+            </div>}
+          </section>
+
+          <section className="role-panel ticket-comments">
+            <div className="role-panel-heading"><div><span>Conversation</span><h2>Comments ({data.comments.length})</h2></div></div>
+            {data.comments.length?(
+              <div className="ticket-comment-list">
+                {data.comments.map(item=><article className="ticket-comment" key={item.id}>
+                  <div className="avatar">{(item.user_name||item.customer_name||"U").slice(0,2).toUpperCase()}</div>
+                  <div><strong>{item.user_name||item.customer_name||"User"}</strong><p>{item.comment}</p></div>
+                </article>)}
+              </div>
+            ):<div className="ticket-no-comments">No comments yet.</div>}
+          </section>
+
+          {data.ticket.status!=="Closed"&&<form className="role-panel ticket-comment-form" onSubmit={addComment}>
+            <label>
+              <span>Add a comment</span>
+              <textarea value={comment} onChange={event=>setComment(event.target.value)} placeholder="Write a reply…" required/>
+            </label>
+            <button type="submit" disabled={submitting}>{submitting?"Sending…":"Send comment"}</button>
+          </form>}
+        </>}
+      </div>
+    </AdminShell>
+  );
+}
