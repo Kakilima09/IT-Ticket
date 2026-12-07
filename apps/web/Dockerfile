@@ -1,4 +1,6 @@
 FROM node:24-alpine AS build
+ARG API_INTERNAL_URL=http://localhost:4000
+ENV API_INTERNAL_URL=$API_INTERNAL_URL
 WORKDIR /app
 COPY package*.json ./
 COPY apps/web/package.json apps/web/package.json
