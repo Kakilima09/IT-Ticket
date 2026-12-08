@@ -182,7 +182,7 @@ export default function SettingsPage() {
                   {isSuperAdmin&&<button type="button" className="settings-save-button" disabled={Boolean(savingKey)||(drafts[key]??"")===(setting.value??"")} onClick={()=>void saveSetting(setting)}>{savingKey===key?"Saving…":"Save"}</button>}
                 </label>;
               })}
-              <p className="email-template-help">Available variables: <code>{"{{ticket_id}}"}</code>, <code>{"{{subject}}"}</code>, <code>{"{{status}}"}</code>, <code>{"{{message}}"}</code></p>
+              <p className="email-template-help">Available variables: <code>{"{{name}}"}</code>, <code>{"{{ticket_id}}"}</code>, <code>{"{{subject}}"}</code>, <code>{"{{status}}"}</code>, <code>{"{{message}}"}</code></p>
             </div>
           </section>
         )}

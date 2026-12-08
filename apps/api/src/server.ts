@@ -51,16 +51,18 @@ type NotificationClient = {
 
 const EMAIL_SETTING_DEFAULTS: Record<string,string> = {
   mail_enabled: "0",
-  mail_host: "mail.smtp2go.com",
-  mail_port: "465",
-  mail_secure: "1",
-  mail_username: "itindovisual",
-  mail_password: "Indovisual@2023",
-  mail_from_address: "itindovisual@indovisual.co.id",
+  mail_host: "",
+  mail_port: "587",
+  mail_secure: "0",
+  mail_username: "",
+  mail_password: "",
+  mail_from_address: "",
   mail_from_name: "IT Helpdesk",
   email_template_subject: "[IT Helpdesk] Ticket {{ticket_id}} - {{status}}",
-  email_template_body: "<p>Hello,</p><p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p><p>{{message}}</p>"
+  email_template_body: "<p>Hello {{name}},</p><p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p><p>{{message}}</p>"
 };
+
+const PREVIOUS_EMAIL_BODY_DEFAULT="<p>Hello,</p><p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p><p>{{message}}</p>";
 
 async function ensureEmailSettings() {
   const client=await pool.connect();
@@ -69,10 +71,18 @@ async function ensureEmailSettings() {
     await client.query("SELECT pg_advisory_xact_lock($1)",[61004]);
     for (const [key,value] of Object.entries(EMAIL_SETTING_DEFAULTS)) {
       const existing=await client.query(
-        "SELECT 1 FROM system_settings WHERE key=$1 LIMIT 1",
+        "SELECT value FROM system_settings WHERE key=$1 LIMIT 1",
         [key]
       );
-      if (existing.rows.length > 0) continue;
+      if (existing.rows.length > 0) {
+        if (key==="email_template_body" && existing.rows[0].value===PREVIOUS_EMAIL_BODY_DEFAULT) {
+          await client.query(
+            "UPDATE system_settings SET value=$1,updated_at=NOW() WHERE key=$2",
+            [value,key]
+          );
+        }
+        continue;
+      }
       const nextId=await client.query(
         "SELECT COALESCE(MAX(id),0)+1 AS id FROM system_settings"
       );
@@ -108,36 +118,35 @@ async function sendTicketEmailNotification(
     if (settings.mail_enabled !== "1") return;
     if (!settings.mail_host || !settings.mail_from_address) return;
 
-    const emails = new Set<string>();
+    const recipients = new Map<string,string>();
     for (const recipient of recipientIds) {
       const [principal,id] = recipient.split(":");
-      const table = principal === "customer" ? "customers" : "users";
       const recipientResult = await client.query(
-        `SELECT email FROM ${table} WHERE id=$1 AND NULLIF(email,'') IS NOT NULL`,
+        principal === "customer"
+          ? `SELECT email,
+                    COALESCE(
+                      NULLIF(concat_ws(' ',NULLIF(firstname,''),NULLIF(lastname,'')),''),
+                      NULLIF(username,''),
+                      email
+                    ) AS recipient_name
+             FROM customers WHERE id=$1 AND NULLIF(email,'') IS NOT NULL`
+          : `SELECT email,
+                    COALESCE(
+                      NULLIF(name,''),
+                      NULLIF(concat_ws(' ',NULLIF(firstname,''),NULLIF(lastname,'')),''),
+                      email
+                    ) AS recipient_name
+             FROM users WHERE id=$1 AND NULLIF(email,'') IS NOT NULL`,
         [Number(id)]
       );
-      if (recipientResult.rows[0]?.email) emails.add(String(recipientResult.rows[0].email));
+      const target=recipientResult.rows[0];
+      if (target?.email) recipients.set(String(target.email),String(target.recipient_name||target.email));
     }
-    if (emails.size === 0) return;
+    if (recipients.size === 0) return;
 
-    const actionText = action === "created" ? "A new ticket was created."
-      : action === "assigned" ? "A ticket was assigned."
-      : "A ticket status was updated.";
-    const replacements: Record<string,string> = {
-      ticket_id: ticket.public_id,
-      public_id: ticket.public_id,
-      subject: ticket.subject,
-      status,
-      message: actionText
-    };
-    let subjectTemplate=settings.email_template_subject || EMAIL_SETTING_DEFAULTS.email_template_subject;
-    let bodyTemplate=settings.email_template_body || EMAIL_SETTING_DEFAULTS.email_template_body;
-    for (const [key,value] of Object.entries(replacements)) {
-      const pattern=new RegExp(`{{${key}}}`,"g");
-      subjectTemplate=subjectTemplate.replace(pattern,value);
-      bodyTemplate=bodyTemplate.replace(pattern,escapeHtml(value));
-    }
-
+    const actionText = action === "created" ? "Your ticket has been received."
+      : action === "assigned" ? "A support agent has been assigned to your ticket."
+      : `Your ticket status has been updated to ${status}.`;
     const transport=nodemailer.createTransport({
       host:settings.mail_host,
       port:Number(settings.mail_port || 587),
@@ -147,12 +156,29 @@ async function sendTicketEmailNotification(
         pass:settings.mail_password || ""
       } : undefined
     });
-    await transport.sendMail({
-      from: `"${settings.mail_from_name || "IT Helpdesk"}" <${settings.mail_from_address}>`,
-      to:[...emails].join(","),
-      subject:subjectTemplate,
-      html:bodyTemplate
-    });
+    for (const [email,recipientName] of recipients) {
+      const replacements: Record<string,string> = {
+        name:recipientName,
+        ticket_id:ticket.public_id,
+        public_id:ticket.public_id,
+        subject:ticket.subject,
+        status,
+        message:actionText
+      };
+      let subjectTemplate=settings.email_template_subject || EMAIL_SETTING_DEFAULTS.email_template_subject;
+      let bodyTemplate=settings.email_template_body || EMAIL_SETTING_DEFAULTS.email_template_body;
+      for (const [key,value] of Object.entries(replacements)) {
+        const pattern=new RegExp(`{{${key}}}`,"g");
+        subjectTemplate=subjectTemplate.replace(pattern,value.replace(/[\r\n]/g," "));
+        bodyTemplate=bodyTemplate.replace(pattern,escapeHtml(value));
+      }
+      await transport.sendMail({
+        from: `"${settings.mail_from_name || "IT Helpdesk"}" <${settings.mail_from_address}>`,
+        to:email,
+        subject:subjectTemplate,
+        html:bodyTemplate
+      });
+    }
   } catch (error) {
     app.log.error({ err:error }, "Failed to send ticket email notification");
   }
@@ -164,7 +190,13 @@ function escapeHtml(value:string) {
 
 async function createTicketNotifications(
   client: NotificationClient,
-  ticket: { id: number; public_id: string; subject: string; customer_id: number | string | null },
+  ticket: {
+    id:number;
+    public_id:string;
+    subject:string;
+    customer_id:number|string|null;
+    creator_user_id:number|string|null;
+  },
   status: "New" | "Inprogress" | "On-Hold" | "Closed" | "Re-Open",
   action: "created" | "updated" | "assigned",
   assignedUserId?: number
@@ -178,15 +210,39 @@ async function createTicketNotifications(
   };
 
   const recipientIds = new Set<string>();
-  if (ticket.customer_id !== null) recipientIds.add(`customer:${ticket.customer_id}`);
+  const emailRecipientIds = new Set<string>();
+  if (ticket.customer_id !== null) {
+    const recipient=`customer:${ticket.customer_id}`;
+    recipientIds.add(recipient);
+    emailRecipientIds.add(recipient);
+  }
+  if (ticket.creator_user_id !== null) {
+    const recipient=`user:${ticket.creator_user_id}`;
+    recipientIds.add(recipient);
+    emailRecipientIds.add(recipient);
+  }
 
   if (assignedUserId) {
-    recipientIds.add(`user:${assignedUserId}`);
+    const recipient=`user:${assignedUserId}`;
+    recipientIds.add(recipient);
+    emailRecipientIds.add(recipient);
   } else {
     const employees = await client.query(
       "SELECT id FROM users WHERE status IS DISTINCT FROM '0'"
     );
-    for (const employee of employees.rows) recipientIds.add(`user:${employee.id}`);
+    for (const employee of employees.rows) {
+      const recipient=`user:${employee.id}`;
+      recipientIds.add(recipient);
+      if (action === "created") emailRecipientIds.add(recipient);
+    }
+  }
+
+  if (action === "updated") {
+    const assignees=await client.query(
+      "SELECT user_id FROM ticket_assignments WHERE ticket_id=$1",
+      [ticket.id]
+    );
+    for (const assignee of assignees.rows) emailRecipientIds.add(`user:${assignee.user_id}`);
   }
 
   for (const recipient of recipientIds) {
@@ -215,7 +271,7 @@ async function createTicketNotifications(
       ]
     );
   }
-  await sendTicketEmailNotification(client,ticket,status,action,recipientIds);
+  await sendTicketEmailNotification(client,ticket,status,action,emailRecipientIds);
 }
 
 app.get("/health", async () => {
@@ -485,7 +541,13 @@ app.post("/api/tickets", { preHandler: authenticate }, async (request: any, repl
     );
     await createTicketNotifications(
       client,
-      { id, public_id: publicId, subject: parsed.data.subject, customer_id: customerId },
+      {
+        id,
+        public_id:publicId,
+        subject:parsed.data.subject,
+        customer_id:customerId,
+        creator_user_id:creatorUserId
+      },
       "New",
       "created"
     );
@@ -533,7 +595,7 @@ app.patch("/api/tickets/:publicId/status", { preHandler: authenticate }, async (
   try {
     await client.query("BEGIN");
     const ticket = await client.query(
-      "SELECT id, public_id, customer_id, subject, status FROM tickets WHERE public_id = $1 FOR UPDATE",
+      "SELECT id, public_id, customer_id, creator_user_id, subject, status FROM tickets WHERE public_id = $1 FOR UPDATE",
       [publicId]
     );
     if (!ticket.rows[0]) {
@@ -579,7 +641,7 @@ app.post("/api/tickets/:publicId/assign", { preHandler: authenticate }, async (r
   try {
     await client.query("BEGIN");
     const ticket = await client.query(
-      "SELECT id, public_id, customer_id, subject, status FROM tickets WHERE public_id=$1 FOR UPDATE",
+      "SELECT id, public_id, customer_id, creator_user_id, subject, status FROM tickets WHERE public_id=$1 FOR UPDATE",
       [publicId]
     );
     if (!ticket.rows[0]) {
