@@ -15,7 +15,7 @@ test("closed status notifications go only to the requester and assigned agents",
   assert.deepEqual([...recipients.emailRecipientIds].sort(),["user:1","user:3"]);
 });
 
-test("new ticket notifications still reach active employees", () => {
+test("new ticket email goes only to the requester while staff are notified in-app", () => {
   const recipients=buildTicketNotificationRecipients({
     action:"created",
     customerId:12,
@@ -23,5 +23,18 @@ test("new ticket notifications still reach active employees", () => {
     activeEmployeeIds:[1,7]
   });
 
-  assert.deepEqual([...recipients.emailRecipientIds].sort(),["customer:12","user:1","user:7"]);
+  assert.deepEqual([...recipients.notificationIds].sort(),["customer:12","user:1","user:7"]);
+  assert.deepEqual([...recipients.emailRecipientIds],["customer:12"]);
+});
+
+test("assignment email goes only to the requester and selected agent", () => {
+  const recipients=buildTicketNotificationRecipients({
+    action:"assigned",
+    customerId:12,
+    creatorUserId:null,
+    assignedUserId:1,
+    activeEmployeeIds:[7]
+  });
+
+  assert.deepEqual([...recipients.emailRecipientIds].sort(),["customer:12","user:1"]);
 });

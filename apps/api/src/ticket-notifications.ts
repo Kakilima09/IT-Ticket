@@ -19,22 +19,22 @@ export function buildTicketNotificationRecipients({
 }:RecipientInput) {
   const notificationIds=new Set<string>();
   const emailRecipientIds=new Set<string>();
-  const addRecipient=(recipient:string) => {
+  const addEmailAndNotificationRecipient=(recipient:string) => {
     notificationIds.add(recipient);
     emailRecipientIds.add(recipient);
   };
 
-  if(customerId!==null)addRecipient(`customer:${customerId}`);
-  if(creatorUserId!==null)addRecipient(`user:${creatorUserId}`);
+  if(customerId!==null)addEmailAndNotificationRecipient(`customer:${customerId}`);
+  if(creatorUserId!==null)addEmailAndNotificationRecipient(`user:${creatorUserId}`);
 
   if(action==="created") {
-    for(const employeeId of activeEmployeeIds)addRecipient(`user:${employeeId}`);
+    for(const employeeId of activeEmployeeIds)notificationIds.add(`user:${employeeId}`);
   }
   if(action==="assigned"&&assignedUserId!==undefined) {
-    addRecipient(`user:${assignedUserId}`);
+    addEmailAndNotificationRecipient(`user:${assignedUserId}`);
   }
   if(action==="updated") {
-    for(const assigneeId of assigneeIds)addRecipient(`user:${assigneeId}`);
+    for(const assigneeId of assigneeIds)addEmailAndNotificationRecipient(`user:${assigneeId}`);
   }
 
   return { notificationIds, emailRecipientIds };
