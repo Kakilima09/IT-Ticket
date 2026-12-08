@@ -5,6 +5,8 @@ import { use, useEffect, useState, FormEvent } from "react";
 import AdminShell from "../../components/AdminShell";
 
 type Comment = { id:number; comment:string; user_name:string|null; customer_name:string|null };
+type Assignment = { user_id:number; name:string|null; email:string };
+type UserOption = { id:number; name:string|null; email:string; status:string|null };
 type TicketData = {
   ticket:{
     subject:string;
@@ -17,6 +19,7 @@ type TicketData = {
     requester_email:string|null;
   };
   comments:Comment[];
+  assignments:Assignment[];
 };
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000";
@@ -33,15 +36,28 @@ function htmlToText(value:string) {
   return (parsed.body.innerText||parsed.body.textContent||"").trim();
 }
 
+function userCanManageTickets() {
+  if(localStorage.getItem("it-helpdesk-principal")!=="employee")return false;
+  try {
+    const user=JSON.parse(localStorage.getItem("it-helpdesk-user")||"{}");
+    return String(user.role??"").toLowerCase()!=="user";
+  } catch {
+    return false;
+  }
+}
+
 export default function TicketDetailPage({params}:{params:Promise<{publicId:string}>}) {
   const {publicId}=use(params);
   const [data,setData]=useState<TicketData>();
   const [comment,setComment]=useState("");
   const [error,setError]=useState("");
   const [status,setStatus]=useState("");
+  const [users,setUsers]=useState<UserOption[]>([]);
+  const [selectedAssignee,setSelectedAssignee]=useState("");
   const [canManageTicket,setCanManageTicket]=useState(false);
   const [loading,setLoading]=useState(true);
   const [submitting,setSubmitting]=useState(false);
+  const [assigning,setAssigning]=useState(false);
 
   async function load() {
     const token=localStorage.getItem("it-helpdesk-token");
@@ -54,6 +70,12 @@ export default function TicketDetailPage({params}:{params:Promise<{publicId:stri
       detail.comments=detail.comments.map((item:Comment)=>({...item,comment:htmlToText(item.comment)}));
       setData(detail);
       setStatus(detail.ticket.status);
+      if(userCanManageTickets()){
+        const usersResponse=await fetch(`${API_URL}/api/users`,{headers:{Authorization:`Bearer ${token}`}});
+        if(!usersResponse.ok) throw new Error("Unable to load employees for assignment.");
+        const employees:UserOption[]=await usersResponse.json();
+        setUsers(employees.filter(user=>user.status!=="0"));
+      }
       setError("");
     } catch(cause) {
       setError(cause instanceof Error?cause.message:"Unable to load this ticket.");
@@ -63,16 +85,7 @@ export default function TicketDetailPage({params}:{params:Promise<{publicId:stri
   }
 
   useEffect(()=>{
-    const rawUser=localStorage.getItem("it-helpdesk-user");
-    if(rawUser){
-      try{
-        const user=JSON.parse(rawUser);
-        setCanManageTicket(
-          localStorage.getItem("it-helpdesk-principal")==="employee"
-          && String(user.role??"").toLowerCase()!=="user"
-        );
-      }catch{}
-    }
+    setCanManageTicket(userCanManageTickets());
     void load();
   },[publicId]);
 
@@ -120,6 +133,29 @@ export default function TicketDetailPage({params}:{params:Promise<{publicId:stri
     }
   }
 
+  async function assignTicket() {
+    const token=localStorage.getItem("it-helpdesk-token");
+    if(!token){window.location.href="/login";return;}
+    if(!selectedAssignee)return;
+    setAssigning(true);
+    setError("");
+    try {
+      const response=await fetch(`${API_URL}/api/tickets/${publicId}/assign`,{
+        method:"POST",
+        headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
+        body:JSON.stringify({userId:Number(selectedAssignee)})
+      });
+      const body=await response.json().catch(()=>({}));
+      if(!response.ok) throw new Error(body.error||"Failed to assign this ticket.");
+      setSelectedAssignee("");
+      await load();
+    } catch(cause) {
+      setError(cause instanceof Error?cause.message:"Failed to assign this ticket.");
+    } finally {
+      setAssigning(false);
+    }
+  }
+
   return (
     <AdminShell title={publicId}>
       <div className="ticket-detail-page">
@@ -148,7 +184,26 @@ export default function TicketDetailPage({params}:{params:Promise<{publicId:stri
                 <select value={status} onChange={event=>setStatus(event.target.value)}>{STATUSES.map(value=><option key={value}>{value}</option>)}</select>
               </label>
               <button type="button" onClick={updateStatus} disabled={submitting||status===data.ticket.status}>{submitting?"Saving…":"Save status"}</button>
-              <Link className="ticket-cancel-action" href="/tickets/assign">Manage assignment</Link>
+            </div>}
+            {canManageTicket&&<div className="ticket-status-controls ticket-assignment-controls">
+              <div className="ticket-current-assignees">
+                <span>Assigned agents</span>
+                <strong>{data.assignments.length
+                  ? data.assignments.map(assignment=>assignment.name||assignment.email).join(", ")
+                  : "Unassigned"}</strong>
+              </div>
+              <label>
+                <span>Assign to</span>
+                <select value={selectedAssignee} onChange={event=>setSelectedAssignee(event.target.value)} disabled={data.ticket.status==="Closed"}>
+                  <option value="">Select an employee</option>
+                  {users.filter(user=>!data.assignments.some(assignment=>assignment.user_id===user.id)).map(user=>
+                    <option key={user.id} value={user.id}>{user.name||user.email}</option>
+                  )}
+                </select>
+              </label>
+              <button type="button" onClick={assignTicket} disabled={assigning||!selectedAssignee||data.ticket.status==="Closed"}>
+                {assigning?"Assigning…":"Assign agent"}
+              </button>
             </div>}
           </section>
 

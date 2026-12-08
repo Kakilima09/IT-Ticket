@@ -851,6 +851,9 @@ button.secondary { background:#edf2f7; color:var(--text); }
 .ticket-detail-meta { display:flex; flex-wrap:wrap; gap:24px; padding:13px 0; border-top:1px solid #f0f2f6; color:#919bad; font-size:10px; }
 .ticket-detail-meta strong { margin-left:5px; color:#4b566b; font-weight:750; }
 .ticket-status-controls { display:flex; align-items:flex-end; flex-wrap:wrap; gap:10px; padding-top:14px; border-top:1px solid #f0f2f6; }
+.ticket-assignment-controls { margin-top:12px; }
+.ticket-current-assignees { display:grid; min-width:190px; flex:1; gap:6px; color:#707b8e; font-size:11px; }
+.ticket-current-assignees strong { color:#4b566b; font-size:12px; font-weight:650; }
 .ticket-status-controls label { min-width:190px; }
 .ticket-status-controls select { height:39px; }
 .ticket-status-controls button,.ticket-comment-form button { min-height:39px; padding:0 14px; border-radius:9px; background:var(--primary); font-size:11px; }

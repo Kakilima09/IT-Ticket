@@ -59,10 +59,25 @@ const EMAIL_SETTING_DEFAULTS: Record<string,string> = {
   mail_from_address: "",
   mail_from_name: "IT Helpdesk",
   email_template_subject: "[IT Helpdesk] Ticket {{ticket_id}} - {{status}}",
-  email_template_body: "<p>Hello {{name}},</p><p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p><p>{{message}}</p>"
+  email_template_body: `<div style="font-family:Arial,sans-serif;color:#243447;font-size:14px;line-height:1.6">
+    <p>Hello {{name}},</p>
+    <p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p>
+    <p>{{message}}</p>
+    {{closed_help}}
+    <p style="margin:24px 0 8px">Sincerely,<br><strong>Divisi IT</strong></p>
+    <img src="cid:indovisual-logo" alt="INDOVISUAL" width="160" style="display:block;width:160px;height:auto;border:0">
+  </div>`
 };
 
 const PREVIOUS_EMAIL_BODY_DEFAULT="<p>Hello,</p><p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p><p>{{message}}</p>";
+const PREVIOUS_PERSONALIZED_EMAIL_BODY_DEFAULT="<p>Hello {{name}},</p><p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p><p>{{message}}</p>";
+const PREVIOUS_LOGO_EMAIL_BODY_DEFAULT=`<div style="font-family:Arial,sans-serif;color:#243447;font-size:14px;line-height:1.6">
+    <p>Hello {{name}},</p>
+    <p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p>
+    <p>{{message}}</p>
+    <p style="margin:24px 0 8px">Sincerely,<br><strong>Divisi IT</strong></p>
+    <img src="cid:indovisual-logo" alt="INDOVISUAL" width="160" style="display:block;width:160px;height:auto;border:0">
+  </div>`;
 
 async function ensureEmailSettings() {
   const client=await pool.connect();
@@ -75,7 +90,14 @@ async function ensureEmailSettings() {
         [key]
       );
       if (existing.rows.length > 0) {
-        if (key==="email_template_body" && existing.rows[0].value===PREVIOUS_EMAIL_BODY_DEFAULT) {
+        if (
+          key==="email_template_body"
+          && [
+            PREVIOUS_EMAIL_BODY_DEFAULT,
+            PREVIOUS_PERSONALIZED_EMAIL_BODY_DEFAULT,
+            PREVIOUS_LOGO_EMAIL_BODY_DEFAULT
+          ].includes(existing.rows[0].value)
+        ) {
           await client.query(
             "UPDATE system_settings SET value=$1,updated_at=NOW() WHERE key=$2",
             [value,key]
@@ -115,8 +137,14 @@ async function sendTicketEmailNotification(
     const settings = Object.fromEntries(
       settingsResult.rows.map(row=>[String(row.key), row.value ?? ""])
     );
-    if (settings.mail_enabled !== "1") return;
-    if (!settings.mail_host || !settings.mail_from_address) return;
+    if (settings.mail_enabled !== "1") {
+      app.log.warn({ action, publicId:ticket.public_id }, "Ticket email notification skipped: email is disabled");
+      return;
+    }
+    if (!settings.mail_host || !settings.mail_from_address) {
+      app.log.warn({ action, publicId:ticket.public_id }, "Ticket email notification skipped: SMTP host or sender address is missing");
+      return;
+    }
 
     const recipients = new Map<string,string>();
     for (const recipient of recipientIds) {
@@ -142,10 +170,23 @@ async function sendTicketEmailNotification(
       const target=recipientResult.rows[0];
       if (target?.email) recipients.set(String(target.email),String(target.recipient_name||target.email));
     }
-    if (recipients.size === 0) return;
+    if (recipients.size === 0) {
+      app.log.warn(
+        { action, publicId:ticket.public_id, requestedRecipientCount:recipientIds.size },
+        "Ticket email notification skipped: no recipients have an email address"
+      );
+      return;
+    }
+    if (recipients.size < recipientIds.size) {
+      app.log.warn(
+        { action, publicId:ticket.public_id, requestedRecipientCount:recipientIds.size, resolvedRecipientCount:recipients.size },
+        "Some ticket email recipients have no email address"
+      );
+    }
 
     const actionText = action === "created" ? "Your ticket has been received."
       : action === "assigned" ? "A support agent has been assigned to your ticket."
+      : status === "Closed" ? "The ticket has been closed."
       : `Your ticket status has been updated to ${status}.`;
     const transport=nodemailer.createTransport({
       host:settings.mail_host,
@@ -156,6 +197,7 @@ async function sendTicketEmailNotification(
         pass:settings.mail_password || ""
       } : undefined
     });
+    const logo=await fs.readFile(new URL("../assets/indovisual-logo.png",import.meta.url));
     for (const [email,recipientName] of recipients) {
       const replacements: Record<string,string> = {
         name:recipientName,
@@ -163,20 +205,42 @@ async function sendTicketEmailNotification(
         public_id:ticket.public_id,
         subject:ticket.subject,
         status,
-        message:actionText
+        message:actionText,
+        closed_help:status === "Closed"
+          ? "<p>Apabila ada pertanyaan telp. ext. 10061, kami dengan senang hati membantu.</p>"
+          : ""
       };
       let subjectTemplate=settings.email_template_subject || EMAIL_SETTING_DEFAULTS.email_template_subject;
       let bodyTemplate=settings.email_template_body || EMAIL_SETTING_DEFAULTS.email_template_body;
+      if (!bodyTemplate.includes("cid:indovisual-logo")) {
+        bodyTemplate += `<p style="margin:24px 0 8px">Sincerely,<br><strong>Divisi IT</strong></p>
+          <img src="cid:indovisual-logo" alt="INDOVISUAL" width="160" style="display:block;width:160px;height:auto;border:0">`;
+      }
+      if (status === "Closed" && !bodyTemplate.includes("{{closed_help}}")) {
+        const closedHelp="<p>Apabila ada pertanyaan telp. ext. 10061, kami dengan senang hati membantu.</p>";
+        const signatureStart=bodyTemplate.toLowerCase().lastIndexOf("sincerely,");
+        const paragraphStart=signatureStart>=0?bodyTemplate.lastIndexOf("<p",signatureStart):-1;
+        bodyTemplate=paragraphStart>=0
+          ? `${bodyTemplate.slice(0,paragraphStart)}${closedHelp}${bodyTemplate.slice(paragraphStart)}`
+          : `${bodyTemplate}${closedHelp}`;
+      }
       for (const [key,value] of Object.entries(replacements)) {
         const pattern=new RegExp(`{{${key}}}`,"g");
         subjectTemplate=subjectTemplate.replace(pattern,value.replace(/[\r\n]/g," "));
-        bodyTemplate=bodyTemplate.replace(pattern,escapeHtml(value));
+        bodyTemplate=bodyTemplate.replace(pattern,key==="closed_help"?value:escapeHtml(value));
       }
       await transport.sendMail({
         from: `"${settings.mail_from_name || "IT Helpdesk"}" <${settings.mail_from_address}>`,
         to:email,
         subject:subjectTemplate,
-        html:bodyTemplate
+        html:bodyTemplate,
+        attachments:[{
+          filename:"indovisual-logo.png",
+          content:logo,
+          contentType:"image/png",
+          cid:"indovisual-logo",
+          contentDisposition:"inline"
+        }]
       });
     }
   } catch (error) {
@@ -242,7 +306,11 @@ async function createTicketNotifications(
       "SELECT user_id FROM ticket_assignments WHERE ticket_id=$1",
       [ticket.id]
     );
-    for (const assignee of assignees.rows) emailRecipientIds.add(`user:${assignee.user_id}`);
+    for (const assignee of assignees.rows) {
+      const recipient=`user:${assignee.user_id}`;
+      recipientIds.add(recipient);
+      emailRecipientIds.add(recipient);
+    }
   }
 
   for (const recipient of recipientIds) {
@@ -271,7 +339,7 @@ async function createTicketNotifications(
       ]
     );
   }
-  await sendTicketEmailNotification(client,ticket,status,action,emailRecipientIds);
+  return emailRecipientIds;
 }
 
 app.get("/health", async () => {
@@ -539,19 +607,21 @@ app.post("/api/tickets", { preHandler: authenticate }, async (request: any, repl
        VALUES ((SELECT COALESCE(MAX(id),0)+1 FROM ticket_histories),$1,'Ticket created','New',NOW(),NOW())`,
       [id]
     );
-    await createTicketNotifications(
+    const notificationTicket={
+      id,
+      public_id:publicId,
+      subject:parsed.data.subject,
+      customer_id:customerId,
+      creator_user_id:creatorUserId
+    };
+    const emailRecipientIds=await createTicketNotifications(
       client,
-      {
-        id,
-        public_id:publicId,
-        subject:parsed.data.subject,
-        customer_id:customerId,
-        creator_user_id:creatorUserId
-      },
+      notificationTicket,
       "New",
       "created"
     );
     await client.query("COMMIT");
+    await sendTicketEmailNotification(client,notificationTicket,"New","created",emailRecipientIds);
     return reply.code(201).send({ publicId });
   } catch (error) {
     await client.query("ROLLBACK");
@@ -615,13 +685,20 @@ app.patch("/api/tickets/:publicId/status", { preHandler: authenticate }, async (
        VALUES ((SELECT COALESCE(MAX(id),0)+1 FROM ticket_histories),$1,'Ticket status changed',$2,NOW(),NOW())`,
       [ticket.rows[0].id, parsed.data.status]
     );
-    await createTicketNotifications(
+    const emailRecipientIds=await createTicketNotifications(
       client,
       ticket.rows[0],
       parsed.data.status,
       "updated"
     );
     await client.query("COMMIT");
+    await sendTicketEmailNotification(
+      client,
+      ticket.rows[0],
+      parsed.data.status,
+      "updated",
+      emailRecipientIds
+    );
     return { success: true };
   } catch (error) {
     await client.query("ROLLBACK");
@@ -668,7 +745,7 @@ app.post("/api/tickets/:publicId/assign", { preHandler: authenticate }, async (r
        VALUES ((SELECT COALESCE(MAX(id),0)+1 FROM ticket_histories),$1,'Ticket assigned',$2,NOW(),NOW())`,
       [ticket.rows[0].id, ticket.rows[0].status]
     );
-    await createTicketNotifications(
+    const emailRecipientIds=await createTicketNotifications(
       client,
       ticket.rows[0],
       ticket.rows[0].status,
@@ -676,6 +753,13 @@ app.post("/api/tickets/:publicId/assign", { preHandler: authenticate }, async (r
       parsed.data.userId
     );
     await client.query("COMMIT");
+    await sendTicketEmailNotification(
+      client,
+      ticket.rows[0],
+      ticket.rows[0].status,
+      "assigned",
+      emailRecipientIds
+    );
     return { success: true };
   } catch (error) {
     await client.query("ROLLBACK");
