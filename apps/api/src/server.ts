@@ -280,6 +280,17 @@ async function createTicketNotifications(
     )).rows.map(employee=>employee.id)
     : [];
 
+  const itEmployeeIds=action==="created"
+    ? (await client.query(
+      `SELECT DISTINCT u.id
+       FROM users u
+       JOIN departments d ON lower(btrim(d.name))=lower(btrim(u.department))
+       WHERE u.status IS DISTINCT FROM '0'
+         AND d.status='1'
+         AND lower(btrim(d.name))='it'`
+    )).rows.map(employee=>employee.id)
+    : [];
+
   const assigneeIds=action==="updated"
     ? (await client.query(
       "SELECT user_id FROM ticket_assignments WHERE ticket_id=$1",
@@ -293,6 +304,7 @@ async function createTicketNotifications(
     creatorUserId:ticket.creator_user_id,
     assignedUserId,
     activeEmployeeIds,
+    itEmployeeIds,
     assigneeIds
   });
 
