@@ -847,17 +847,25 @@ button.secondary { background:#edf2f7; color:var(--text); }
 .ticket-detail-title { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; }
 .ticket-detail-title .eyebrow { margin:0; color:#9aa3b3; font-size:10px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
 .ticket-detail-title h1 { margin:7px 0 0; color:#273247; font-size:22px; letter-spacing:-.4px; }
-.ticket-detail-message { margin:18px 0; color:#626e82; font-size:13px; line-height:1.7; white-space:pre-wrap; }
-.ticket-detail-meta { display:flex; flex-wrap:wrap; gap:24px; padding:13px 0; border-top:1px solid #f0f2f6; color:#919bad; font-size:10px; }
-.ticket-detail-meta strong { margin-left:5px; color:#4b566b; font-weight:750; }
+.ticket-detail-title .status-pill { flex:none; }
+.ticket-detail-meta { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:17px 36px; padding:18px 0; margin-top:17px; border-top:1px solid #f0f2f6; border-bottom:1px solid #f0f2f6; color:#919bad; font-size:12px; }
+.ticket-detail-meta > div { display:grid; min-width:0; gap:4px; }
+.ticket-detail-meta > div > span { color:#707b8e; font-size:11px; }
+.ticket-detail-meta strong { overflow-wrap:anywhere; color:#4b566b; font-size:14px; font-weight:700; }
+.ticket-problem-description { padding-top:17px; }
+.ticket-problem-description h2 { margin:0 0 10px; color:#273247; font-size:15px; }
+.ticket-detail-message { margin:0; color:#626e82; font-size:13px; line-height:1.7; white-space:pre-wrap; }
 .ticket-status-controls { display:flex; align-items:flex-end; flex-wrap:wrap; gap:10px; padding-top:14px; border-top:1px solid #f0f2f6; }
 .ticket-assignment-controls { margin-top:12px; }
-.ticket-current-assignees { display:grid; min-width:190px; flex:1; gap:6px; color:#707b8e; font-size:11px; }
-.ticket-current-assignees strong { color:#4b566b; font-size:12px; font-weight:650; }
-.ticket-status-controls label { min-width:190px; }
-.ticket-status-controls select { height:39px; }
+.ticket-status-controls label { min-width:190px; color:#687387; }
+.ticket-status-controls label > span { color:#707b8e; }
+.ticket-status-controls select { height:39px; border-color:#e5e9f0; background:#fbfcfe; color:#344057; }
 .ticket-status-controls button,.ticket-comment-form button { min-height:39px; padding:0 14px; border-radius:9px; background:var(--primary); font-size:11px; }
+.ticket-comments,.ticket-comment-form { background:#fff; border-color:#e9edf4; color:#273247; }
 .ticket-comments { overflow:hidden; }
+.ticket-comments .role-panel-heading { border-color:#f0f2f6; }
+.ticket-comments .role-panel-heading > div > span { color:#a2aab8; }
+.ticket-comments .role-panel-heading h2 { color:#273247; }
 .ticket-comment-list { display:grid; padding:6px 20px; }
 .ticket-comment { display:grid; grid-template-columns:38px minmax(0,1fr); gap:12px; padding:15px 0; border-bottom:1px solid #f0f2f6; }
 .ticket-comment:last-child { border-bottom:0; }
@@ -866,7 +874,10 @@ button.secondary { background:#edf2f7; color:var(--text); }
 .ticket-comment p { margin:5px 0 0; color:#6f7a8e; font-size:12px; line-height:1.6; white-space:pre-wrap; }
 .ticket-no-comments { padding:22px 20px; color:#98a1b0; font-size:11px; }
 .ticket-comment-form { display:grid; gap:14px; padding:19px; }
-.ticket-comment-form label textarea { min-height:110px; }
+.ticket-comment-form label { color:#687387; }
+.ticket-comment-form label > span { color:#707b8e; }
+.ticket-comment-form label textarea { min-height:110px; border-color:#e5e9f0; background:#fbfcfe; color:#344057; }
+.ticket-comment-form label textarea::placeholder { color:#929bad; }
 .ticket-comment-form button { justify-self:end; }
 .customer-dashboard-search { padding:14px 19px 0; }
 .customer-dashboard-search input { height:40px; margin:0; border:1px solid #e7eaf1; border-radius:9px; padding:0 12px; background:#fbfcfe; color:#394458; font-size:12px; outline:none; }
@@ -908,6 +919,7 @@ button.secondary { background:#edf2f7; color:var(--text); }
   .ticket-form-actions { padding:13px 17px; }
   .ticket-detail-summary { padding:17px; }
   .ticket-detail-title h1 { font-size:19px; }
+  .ticket-detail-meta { grid-template-columns:1fr; gap:13px; }
   .ticket-status-controls { align-items:stretch; }
   .ticket-status-controls label { width:100%; }
 }

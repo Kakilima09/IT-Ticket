@@ -166,18 +166,28 @@ export default function TicketDetailPage({params}:{params:Promise<{publicId:stri
           <section className="role-panel ticket-detail-summary">
             <div className="ticket-detail-title">
               <div>
-                <p className="eyebrow">{publicId} · {data.ticket.category_name??"General"}</p>
+                <p className="eyebrow">{publicId}</p>
                 <h1>{data.ticket.subject}</h1>
               </div>
               <span className={`status-pill status-${data.ticket.status.toLowerCase().replace(/[^a-z]/g,"")}`}>{data.ticket.status}</span>
             </div>
-            <p className="ticket-detail-message">{data.ticket.message}</p>
             <div className="ticket-detail-meta">
-              <span>Priority <strong>{data.ticket.priority??"Medium"}</strong></span>
-              <span>Created <strong>{formatDate(data.ticket.created_at)}</strong></span>
-              {canManageTicket&&<span>Requester <strong>{data.ticket.requester_name??"Unknown"}</strong></span>}
-              {canManageTicket&&data.ticket.requester_email&&<span>Email <strong>{data.ticket.requester_email}</strong></span>}
+              {canManageTicket&&<div><span>Requester</span><strong>{data.ticket.requester_name??"Unknown"}</strong></div>}
+              <div><span>Category</span><strong>{data.ticket.category_name??"General"}</strong></div>
+              {canManageTicket&&<div>
+                <span>Assigned To</span>
+                <strong>{data.assignments.length
+                  ? data.assignments.map(assignment=>assignment.name||assignment.email).join(", ")
+                  : "Unassigned"}</strong>
+              </div>}
+              <div><span>Created Date</span><strong>{formatDate(data.ticket.created_at)}</strong></div>
+              <div><span>Priority</span><strong>{data.ticket.priority??"Medium"}</strong></div>
+              {canManageTicket&&data.ticket.requester_email&&<div><span>Email</span><strong>{data.ticket.requester_email}</strong></div>}
             </div>
+            <section className="ticket-problem-description">
+              <h2>Problem Description</h2>
+              <p className="ticket-detail-message">{data.ticket.message}</p>
+            </section>
             {canManageTicket&&<div className="ticket-status-controls">
               <label>
                 <span>Update status</span>
@@ -186,12 +196,6 @@ export default function TicketDetailPage({params}:{params:Promise<{publicId:stri
               <button type="button" onClick={updateStatus} disabled={submitting||status===data.ticket.status}>{submitting?"Saving…":"Save status"}</button>
             </div>}
             {canManageTicket&&<div className="ticket-status-controls ticket-assignment-controls">
-              <div className="ticket-current-assignees">
-                <span>Assigned agents</span>
-                <strong>{data.assignments.length
-                  ? data.assignments.map(assignment=>assignment.name||assignment.email).join(", ")
-                  : "Unassigned"}</strong>
-              </div>
               <label>
                 <span>Assign to</span>
                 <select value={selectedAssignee} onChange={event=>setSelectedAssignee(event.target.value)} disabled={data.ticket.status==="Closed"}>
