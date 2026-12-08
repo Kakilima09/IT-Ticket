@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import nodemailer from "nodemailer";
 import { pool } from "./database.js";
 import { isAllowedTicketStatusTransition } from "./ticket-workflow.js";
+import { buildTicketNotificationRecipients } from "./ticket-notifications.js";
 
 const app = Fastify({
   logger: {
@@ -273,45 +274,27 @@ async function createTicketNotifications(
     "Re-Open": { title: "Ticket dibuka kembali", message: "Ticket telah dibuka kembali." }
   };
 
-  const recipientIds = new Set<string>();
-  const emailRecipientIds = new Set<string>();
-  if (ticket.customer_id !== null) {
-    const recipient=`customer:${ticket.customer_id}`;
-    recipientIds.add(recipient);
-    emailRecipientIds.add(recipient);
-  }
-  if (ticket.creator_user_id !== null) {
-    const recipient=`user:${ticket.creator_user_id}`;
-    recipientIds.add(recipient);
-    emailRecipientIds.add(recipient);
-  }
-
-  if (assignedUserId) {
-    const recipient=`user:${assignedUserId}`;
-    recipientIds.add(recipient);
-    emailRecipientIds.add(recipient);
-  } else {
-    const employees = await client.query(
+  const activeEmployeeIds=action==="created"
+    ? (await client.query(
       "SELECT id FROM users WHERE status IS DISTINCT FROM '0'"
-    );
-    for (const employee of employees.rows) {
-      const recipient=`user:${employee.id}`;
-      recipientIds.add(recipient);
-      if (action === "created") emailRecipientIds.add(recipient);
-    }
-  }
+    )).rows.map(employee=>employee.id)
+    : [];
 
-  if (action === "updated") {
-    const assignees=await client.query(
+  const assigneeIds=action==="updated"
+    ? (await client.query(
       "SELECT user_id FROM ticket_assignments WHERE ticket_id=$1",
       [ticket.id]
-    );
-    for (const assignee of assignees.rows) {
-      const recipient=`user:${assignee.user_id}`;
-      recipientIds.add(recipient);
-      emailRecipientIds.add(recipient);
-    }
-  }
+    )).rows.map(assignee=>assignee.user_id)
+    : [];
+
+  const { notificationIds:recipientIds, emailRecipientIds }=buildTicketNotificationRecipients({
+    action,
+    customerId:ticket.customer_id,
+    creatorUserId:ticket.creator_user_id,
+    assignedUserId,
+    activeEmployeeIds,
+    assigneeIds
+  });
 
   for (const recipient of recipientIds) {
     const [principal, id] = recipient.split(":");
