@@ -16,6 +16,7 @@ export default function DepartmentsPage() {
   const [success,setSuccess]=useState("");
   const [loading,setLoading]=useState(true);
   const [saving,setSaving]=useState(false);
+  const [editingId,setEditingId]=useState<number|null>(null);
 
   async function load() {
     const token=localStorage.getItem("it-helpdesk-token");
@@ -48,38 +49,57 @@ export default function DepartmentsPage() {
     setSuccess("");
     setSaving(true);
     try {
-      const response=await fetch(`${API_URL}/api/departments`,{
-        method:"POST",
+      const response=await fetch(editingId?`${API_URL}/api/departments/${editingId}`:`${API_URL}/api/departments`,{
+        method:editingId?"PUT":"POST",
         headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
         body:JSON.stringify({name,status})
       });
       const data=await response.json().catch(()=>({}));
-      if(!response.ok) throw new Error(typeof data.error==="string"?data.error:"Failed to create department.");
+      if(!response.ok) throw new Error(typeof data.error==="string"?data.error:`Failed to ${editingId?"update":"create"} department.`);
       setName("");
       setStatus("1");
-      setSuccess("Department created successfully.");
+      setEditingId(null);
+      setSuccess(`Department ${editingId?"updated":"created"} successfully.`);
       await load();
     } catch(cause) {
-      setError(cause instanceof Error?cause.message:"Failed to create department.");
+      setError(cause instanceof Error?cause.message:`Failed to ${editingId?"update":"create"} department.`);
     } finally {
       setSaving(false);
     }
   }
 
+  function startEdit(department:Department) {
+    setEditingId(department.id);
+    setName(department.name);
+    setStatus(String(department.status)==="0"?"0":"1");
+    setError("");
+    setSuccess("");
+    document.querySelector<HTMLInputElement>('input[placeholder="Department name"]')?.focus();
+  }
+
+  function cancelEdit() {
+    setEditingId(null);
+    setName("");
+    setStatus("1");
+  }
+
   return <AdminShell title="Departments">
     <div className="management-page">
       <section className="panel">
-        <div className="panel-header"><div><p className="panel-kicker">Organization</p><h2>Add department</h2></div></div>
+        <div className="panel-header"><div><p className="panel-kicker">Organization</p><h2>{editingId?"Edit department":"Add department"}</h2></div></div>
         {error&&<div className="dashboard-alert" role="alert">{error}</div>}
         {success&&<div className="dashboard-success" role="status">{success}</div>}
         <form className="management-form department-form" onSubmit={createDepartment}>
-          <label><span>Department name</span><input value={name} onChange={event=>setName(event.target.value)} maxLength={255} required/></label>
+          <label><span>Department name</span><input value={name} onChange={event=>setName(event.target.value)} placeholder="Department name" maxLength={255} required/></label>
           <label><span>Status</span>
             <select value={status} onChange={event=>setStatus(event.target.value==="0"?"0":"1")}>
               <option value="1">Active</option><option value="0">Inactive</option>
             </select>
           </label>
-          <div className="management-form-actions"><button type="submit" disabled={saving}>{saving?"Saving…":"Add department"}</button></div>
+          <div className="management-form-actions">
+            {editingId&&<button type="button" className="management-cancel-button" onClick={cancelEdit}>Cancel</button>}
+            <button type="submit" disabled={saving}>{saving?"Saving…":editingId?"Save changes":"Add department"}</button>
+          </div>
         </form>
       </section>
 
@@ -97,10 +117,11 @@ export default function DepartmentsPage() {
           </label>
         </div>
         <div className="table-wrap">
-          <table><thead><tr><th>Name</th><th>Status</th></tr></thead>
+          <table><thead><tr><th>Name</th><th>Status</th><th>Action</th></tr></thead>
             <tbody>{filteredDepartments.map(department=><tr key={department.id}>
               <td>{department.name}</td>
               <td><span className={`status-pill ${String(department.status)==="1"?"status-closed":"status-new"}`}>{String(department.status)==="1"?"Active":"Inactive"}</span></td>
+              <td><button type="button" className="table-edit-action" onClick={()=>startEdit(department)}>Edit</button></td>
             </tr>)}</tbody>
           </table>
           {!loading&&filteredDepartments.length===0&&<div className="empty-state"><strong>No departments found</strong><p>Change the filters or add a department.</p></div>}

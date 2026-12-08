@@ -8,6 +8,7 @@ type Department = {id:number;name:string;status:string};
 type UserDraft = {
   firstname:string;
   lastname:string;
+  empid:string;
   email:string;
   password:string;
   department:string;
@@ -20,6 +21,7 @@ const ROLES=["Admin","Agent","Corporate","User","superadmin"];
 const EMPTY_DRAFT:UserDraft={
   firstname:"",
   lastname:"",
+  empid:"",
   email:"",
   password:"",
   department:"",
@@ -81,6 +83,7 @@ export default function NewUserPage() {
         <form className="management-form new-user-form" onSubmit={createUser}>
           <label><span>First name</span><input value={draft.firstname} onChange={event=>setDraft({...draft,firstname:event.target.value})} maxLength={255} required/></label>
           <label><span>Last name</span><input value={draft.lastname} onChange={event=>setDraft({...draft,lastname:event.target.value})} maxLength={255}/></label>
+          <label><span>Employee ID / NIK</span><input value={draft.empid} onChange={event=>setDraft({...draft,empid:event.target.value})} maxLength={255}/></label>
           <label><span>Email</span><input type="email" autoComplete="email" value={draft.email} onChange={event=>setDraft({...draft,email:event.target.value})} maxLength={255} required/></label>
           <label><span>Password</span><input type="password" autoComplete="new-password" value={draft.password} onChange={event=>setDraft({...draft,password:event.target.value})} minLength={8} required/></label>
           <label><span>Department</span>

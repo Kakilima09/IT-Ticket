@@ -9,6 +9,7 @@ import bcrypt from "bcryptjs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import nodemailer from "nodemailer";
 import { pool } from "./database.js";
 import { isAllowedTicketStatusTransition } from "./ticket-workflow.js";
 
@@ -47,6 +48,119 @@ function isPersonalEmployee(request: any): boolean {
 type NotificationClient = {
   query: (text: string, values?: unknown[]) => Promise<{ rows: any[] }>;
 };
+
+const EMAIL_SETTING_DEFAULTS: Record<string,string> = {
+  mail_enabled: "0",
+  mail_host: "mail.smtp2go.com",
+  mail_port: "465",
+  mail_secure: "1",
+  mail_username: "itindovisual",
+  mail_password: "Indovisual@2023",
+  mail_from_address: "itindovisual@indovisual.co.id",
+  mail_from_name: "IT Helpdesk",
+  email_template_subject: "[IT Helpdesk] Ticket {{ticket_id}} - {{status}}",
+  email_template_body: "<p>Hello,</p><p>Ticket <strong>{{ticket_id}}</strong> - {{subject}} has status <strong>{{status}}</strong>.</p><p>{{message}}</p>"
+};
+
+async function ensureEmailSettings() {
+  const client=await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)",[61004]);
+    for (const [key,value] of Object.entries(EMAIL_SETTING_DEFAULTS)) {
+      const existing=await client.query(
+        "SELECT 1 FROM system_settings WHERE key=$1 LIMIT 1",
+        [key]
+      );
+      if (existing.rows.length > 0) continue;
+      const nextId=await client.query(
+        "SELECT COALESCE(MAX(id),0)+1 AS id FROM system_settings"
+      );
+      await client.query(
+        `INSERT INTO system_settings (id,key,value,created_at,updated_at)
+         VALUES ($1,$2,$3,NOW(),NOW())`,
+        [nextId.rows[0].id,key,value]
+      );
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+async function sendTicketEmailNotification(
+  client: NotificationClient,
+  ticket: { id: number; public_id: string; subject: string; customer_id: number | string | null },
+  status: "New" | "Inprogress" | "On-Hold" | "Closed" | "Re-Open",
+  action: "created" | "updated" | "assigned",
+  recipientIds: Set<string>
+) {
+  try {
+    const settingsResult = await client.query(
+      "SELECT key,value FROM system_settings WHERE key LIKE 'mail_%' OR key LIKE 'email_template_%'"
+    );
+    const settings = Object.fromEntries(
+      settingsResult.rows.map(row=>[String(row.key), row.value ?? ""])
+    );
+    if (settings.mail_enabled !== "1") return;
+    if (!settings.mail_host || !settings.mail_from_address) return;
+
+    const emails = new Set<string>();
+    for (const recipient of recipientIds) {
+      const [principal,id] = recipient.split(":");
+      const table = principal === "customer" ? "customers" : "users";
+      const recipientResult = await client.query(
+        `SELECT email FROM ${table} WHERE id=$1 AND NULLIF(email,'') IS NOT NULL`,
+        [Number(id)]
+      );
+      if (recipientResult.rows[0]?.email) emails.add(String(recipientResult.rows[0].email));
+    }
+    if (emails.size === 0) return;
+
+    const actionText = action === "created" ? "A new ticket was created."
+      : action === "assigned" ? "A ticket was assigned."
+      : "A ticket status was updated.";
+    const replacements: Record<string,string> = {
+      ticket_id: ticket.public_id,
+      public_id: ticket.public_id,
+      subject: ticket.subject,
+      status,
+      message: actionText
+    };
+    let subjectTemplate=settings.email_template_subject || EMAIL_SETTING_DEFAULTS.email_template_subject;
+    let bodyTemplate=settings.email_template_body || EMAIL_SETTING_DEFAULTS.email_template_body;
+    for (const [key,value] of Object.entries(replacements)) {
+      const pattern=new RegExp(`{{${key}}}`,"g");
+      subjectTemplate=subjectTemplate.replace(pattern,value);
+      bodyTemplate=bodyTemplate.replace(pattern,escapeHtml(value));
+    }
+
+    const transport=nodemailer.createTransport({
+      host:settings.mail_host,
+      port:Number(settings.mail_port || 587),
+      secure:settings.mail_secure === "1",
+      auth: settings.mail_username ? {
+        user:settings.mail_username,
+        pass:settings.mail_password || ""
+      } : undefined
+    });
+    await transport.sendMail({
+      from: `"${settings.mail_from_name || "IT Helpdesk"}" <${settings.mail_from_address}>`,
+      to:[...emails].join(","),
+      subject:subjectTemplate,
+      html:bodyTemplate
+    });
+  } catch (error) {
+    app.log.error({ err:error }, "Failed to send ticket email notification");
+  }
+}
+
+function escapeHtml(value:string) {
+  return value.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+}
 
 async function createTicketNotifications(
   client: NotificationClient,
@@ -101,6 +215,7 @@ async function createTicketNotifications(
       ]
     );
   }
+  await sendTicketEmailNotification(client,ticket,status,action,recipientIds);
 }
 
 app.get("/health", async () => {
@@ -115,20 +230,31 @@ app.route({
 });
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  identifier: z.string().trim().min(1).max(255).optional(),
+  email: z.string().trim().min(1).max(255).optional(),
   password: z.string().min(1),
   principal: z.enum(["employee", "customer"]).default("customer")
 });
 
 app.post("/api/auth/login", async (request, reply) => {
   const parsed = loginSchema.safeParse(request.body);
-  if (!parsed.success) return reply.code(400).send({ error: "Invalid credentials" });
+  if (!parsed.success || !(parsed.data.identifier ?? parsed.data.email)) {
+    return reply.code(400).send({ error: "Invalid credentials" });
+  }
+  const identifier=parsed.data.identifier ?? parsed.data.email!;
 
-  const table = parsed.data.principal === "employee" ? "users" : "customers";
+  const isEmployee=parsed.data.principal === "employee";
   const { rows } = await pool.query(
-    `SELECT id, email, password, firstname, lastname, name, status FROM ${table} WHERE email = $1`,
-    [parsed.data.email]
+    isEmployee
+      ? `SELECT id,empid,email,password,firstname,lastname,name,status
+         FROM users
+         WHERE lower(email)=lower($1) OR (empid IS NOT NULL AND lower(empid)=lower($1))
+         LIMIT 2`
+      : `SELECT id,email,password,firstname,lastname,name,status
+         FROM customers WHERE lower(email)=lower($1)`,
+    [identifier]
   );
+  if (rows.length > 1) return reply.code(401).send({ error:"Invalid credentials" });
   const account = rows[0];
   if (!account || !account.password) return reply.code(401).send({ error: "Invalid credentials" });
 
@@ -145,7 +271,7 @@ app.post("/api/auth/login", async (request, reply) => {
 
   const displayName = account.name || [account.firstname, account.lastname].filter(Boolean).join(" ");
   let role = "Customer";
-  if (parsed.data.principal === "employee") {
+  if (isEmployee) {
     const roleResult = await pool.query(
       `SELECT r.name
        FROM roles r
@@ -163,7 +289,7 @@ app.post("/api/auth/login", async (request, reply) => {
     name: displayName,
     role
   });
-  return { token, user: { id: account.id, email: account.email, name: displayName, role } };
+  return { token, user: { id: account.id, empid:account.empid??null, email: account.email, name: displayName, role } };
 });
 
 app.get("/api/dashboard", { preHandler: authenticate }, async (request: any) => {
@@ -207,12 +333,28 @@ app.get("/api/tickets", { preHandler: authenticate }, async (request: any) => {
     filters.push(`t.creator_user_id = $${values.length}`);
   }
   if (query.status) {
-    values.push(query.status);
-    filters.push(`t.status = $${values.length}`);
+    if (query.status === "attention") {
+      filters.push("t.status IN ('New','On-Hold')");
+    } else {
+      values.push(query.status);
+      filters.push(`t.status = $${values.length}`);
+    }
   }
   if (query.priority) {
     values.push(query.priority);
     filters.push(`t.priority = $${values.length}`);
+  }
+  if (query.categoryId) {
+    values.push(Number(query.categoryId));
+    filters.push(`t.category_id = $${values.length}`);
+  }
+  if (query.dateFrom) {
+    values.push(query.dateFrom);
+    filters.push(`t.created_at >= $${values.length}::date`);
+  }
+  if (query.dateTo) {
+    values.push(query.dateTo);
+    filters.push(`t.created_at < ($${values.length}::date + INTERVAL '1 day')`);
   }
   if (query.search) {
     values.push(`%${query.search}%`);
@@ -252,11 +394,21 @@ app.get("/api/tickets/:publicId", { preHandler: authenticate }, async (request: 
     values.push(request.user.sub);
     ticketWhere += ` AND t.creator_user_id = $${values.length}`;
   }
+  const requesterFields=request.user.principal === "employee"
+    ? `COALESCE(
+         NULLIF(cu.username,''),
+         NULLIF(concat_ws(' ',NULLIF(cu.firstname,''),NULLIF(cu.lastname,'')),''),
+         NULLIF(creator.name,''),
+         creator.email
+       ) AS requester_name,
+       COALESCE(cu.email,creator.email) AS requester_email`
+    : "NULL::text AS requester_name,NULL::text AS requester_email";
   const ticket = await pool.query(
-    `SELECT t.*, c.name AS category_name, cu.username AS customer_name
+    `SELECT t.*, c.name AS category_name, cu.username AS customer_name, ${requesterFields}
      FROM tickets t
      LEFT JOIN categories c ON c.id = t.category_id
      LEFT JOIN customers cu ON cu.id = t.customer_id
+     LEFT JOIN users creator ON creator.id = t.creator_user_id
      ${ticketWhere}`,
     values
   );
@@ -471,14 +623,130 @@ app.post("/api/tickets/:publicId/assign", { preHandler: authenticate }, async (r
   }
 });
 
-app.get("/api/categories", { preHandler: authenticate }, async () => {
+app.get("/api/categories", { preHandler: authenticate }, async (request: any) => {
+  const query = request.query as Record<string, string>;
+  const includeInactive = request.user.principal === "employee"
+    && query.includeInactive === "1";
   const { rows } = await pool.query(
-    "SELECT id,name,display,priority,status FROM categories WHERE status='1' ORDER BY name"
+    includeInactive
+      ? "SELECT id,name,display,priority,status FROM categories ORDER BY name"
+      : "SELECT id,name,display,priority,status FROM categories WHERE status='1' ORDER BY name"
   );
   return rows;
 });
 
+const createCategorySchema = z.object({
+  name: z.string().trim().min(1).max(255),
+  priority: z.enum(["Low", "Medium", "High"]).default("Medium"),
+  status: z.enum(["1", "0"]).default("1")
+});
+
+app.post("/api/categories", { preHandler: authenticate }, async (request: any, reply) => {
+  if (request.user.principal !== "employee") return reply.code(403).send({ error: "Employees only" });
+  const parsed = createCategorySchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send(parsed.error.flatten());
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [61003]);
+    const duplicate = await client.query("SELECT id FROM categories WHERE lower(name)=lower($1)", [parsed.data.name]);
+    if (duplicate.rows[0]) {
+      await client.query("ROLLBACK");
+      return reply.code(409).send({ error: "A category with this name already exists." });
+    }
+    const nextId = await client.query("SELECT COALESCE(MAX(id),0)+1 AS id FROM categories");
+    const id = Number(nextId.rows[0].id);
+    const slug = parsed.data.name
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    await client.query(
+      `INSERT INTO categories (id,name,display,slug,priority,status,created_at,updated_at)
+       VALUES ($1,$2,$2,$3,$4,$5,NOW(),NOW())`,
+      [id, parsed.data.name, slug || `category-${id}`, parsed.data.priority, parsed.data.status]
+    );
+    await client.query("COMMIT");
+    return reply.code(201).send({ id });
+  } catch (error) {
+    await client.query("ROLLBACK");
+    app.log.error({ err: error }, "Failed to create category");
+    return reply.code(500).send({ error: "Failed to create category." });
+  } finally {
+    client.release();
+  }
+});
+
+app.put("/api/categories/:id", { preHandler: authenticate }, async (request: any, reply) => {
+  if (request.user.principal !== "employee") return reply.code(403).send({ error: "Employees only" });
+  const parsed = createCategorySchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send(parsed.error.flatten());
+  const id = Number((request.params as Record<string, string>).id);
+  if (!Number.isInteger(id) || id < 1) return reply.code(400).send({ error: "Invalid category." });
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [61003]);
+    const duplicate = await client.query(
+      "SELECT id FROM categories WHERE lower(name)=lower($1) AND id<>$2",
+      [parsed.data.name, id]
+    );
+    if (duplicate.rows[0]) {
+      await client.query("ROLLBACK");
+      return reply.code(409).send({ error: "A category with this name already exists." });
+    }
+    const slug = parsed.data.name
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    const updated = await client.query(
+      `UPDATE categories
+       SET name=$1, display=$1, slug=$2, priority=$3, status=$4, updated_at=NOW()
+       WHERE id=$5`,
+      [parsed.data.name, slug || `category-${id}`, parsed.data.priority, parsed.data.status, id]
+    );
+    if (updated.rowCount === 0) {
+      await client.query("ROLLBACK");
+      return reply.code(404).send({ error: "Category not found." });
+    }
+    await client.query("COMMIT");
+    return { success: true };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    app.log.error({ err: error }, "Failed to update category");
+    return reply.code(500).send({ error: "Failed to update category." });
+  } finally {
+    client.release();
+  }
+});
+
 app.get("/api/me", { preHandler: authenticate }, async (request: any) => {
+  if (request.user.principal === "employee") {
+    const { rows }=await pool.query(
+      `SELECT u.id,u.firstname,u.lastname,u.name,u.email,
+              COALESCE(r.name,$2) AS role
+       FROM users u
+       LEFT JOIN user_roles ur ON ur.user_id=u.id
+       LEFT JOIN roles r ON r.id=ur.role_id
+       WHERE u.id=$1
+       LIMIT 1`,
+      [request.user.sub,request.user.role ?? "User"]
+    );
+    if (rows[0]) {
+      return {
+        id:rows[0].id,
+        firstname:rows[0].firstname,
+        lastname:rows[0].lastname ?? "",
+        name:rows[0].name || [rows[0].firstname,rows[0].lastname].filter(Boolean).join(" "),
+        email:rows[0].email,
+        principal:"employee",
+        role:rows[0].role
+      };
+    }
+  }
   return {
     id: request.user.sub,
     email: request.user.email,
@@ -488,10 +756,115 @@ app.get("/api/me", { preHandler: authenticate }, async (request: any) => {
   };
 });
 
+const updateProfileSchema=z.object({
+  firstname:z.string().trim().min(1).max(255),
+  lastname:z.string().trim().max(255).default(""),
+  email:z.string().trim().email().max(255).toLowerCase(),
+  current_password:z.string().min(1).max(255),
+  new_password:z.string().max(255).default("")
+});
+
+app.put("/api/me", { preHandler: authenticate }, async (request: any, reply) => {
+  if (request.user.principal !== "employee") {
+    return reply.code(403).send({ error:"Only employee profiles can be edited here." });
+  }
+  const parsed=updateProfileSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send(parsed.error.flatten());
+  if (parsed.data.new_password && parsed.data.new_password.length < 8) {
+    return reply.code(400).send({ error:"New password must be at least 8 characters." });
+  }
+
+  const client=await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)",[61005]);
+    const { rows }=await client.query(
+      `SELECT u.id,u.firstname,u.lastname,u.name,u.email,u.password,
+              COALESCE(r.name,$2) AS role
+       FROM users u
+       LEFT JOIN user_roles ur ON ur.user_id=u.id
+       LEFT JOIN roles r ON r.id=ur.role_id
+       WHERE u.id=$1
+       LIMIT 1
+       FOR UPDATE OF u`,
+      [request.user.sub,request.user.role ?? "User"]
+    );
+    const account=rows[0];
+    if (!account || !account.password) {
+      await client.query("ROLLBACK");
+      return reply.code(404).send({ error:"User profile not found." });
+    }
+    let validPassword=false;
+    try {
+      validPassword=account.password.startsWith("$2")
+        ? await bcrypt.compare(parsed.data.current_password,account.password)
+        : account.password===parsed.data.current_password;
+    } catch {
+      validPassword=false;
+    }
+    if (!validPassword) {
+      await client.query("ROLLBACK");
+      return reply.code(400).send({ error:"Current password is incorrect." });
+    }
+    const duplicate=await client.query(
+      "SELECT id FROM users WHERE lower(email)=lower($1) AND id<>$2",
+      [parsed.data.email,account.id]
+    );
+    if (duplicate.rows[0]) {
+      await client.query("ROLLBACK");
+      return reply.code(409).send({ error:"An account with this email already exists." });
+    }
+
+    const name=[parsed.data.firstname,parsed.data.lastname].filter(Boolean).join(" ");
+    const password=parsed.data.new_password
+      ? await bcrypt.hash(parsed.data.new_password,10)
+      : null;
+    await client.query(
+      `UPDATE users
+       SET firstname=$1,lastname=$2,name=$3,email=$4,password=COALESCE($5,password),updated_at=NOW()
+       WHERE id=$6`,
+      [
+        parsed.data.firstname,
+        parsed.data.lastname || null,
+        name,
+        parsed.data.email,
+        password,
+        account.id
+      ]
+    );
+    await client.query("COMMIT");
+    const token=app.jwt.sign({
+      sub:String(account.id),
+      principal:"employee",
+      email:parsed.data.email,
+      name,
+      role:account.role
+    });
+    return {
+      token,
+      user:{
+        id:account.id,
+        firstname:parsed.data.firstname,
+        lastname:parsed.data.lastname,
+        name,
+        email:parsed.data.email,
+        principal:"employee",
+        role:account.role
+      }
+    };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    app.log.error({ err:error },"Failed to update user profile");
+    return reply.code(500).send({ error:"Failed to update profile." });
+  } finally {
+    client.release();
+  }
+});
+
 app.get("/api/users", { preHandler: authenticate }, async (request: any, reply) => {
   if (request.user.principal !== "employee") return reply.code(403).send({ error: "Employees only" });
   const { rows } = await pool.query(
-    `SELECT u.id,u.firstname,u.lastname,u.name,u.email,u.status,u.department,u.verified,
+    `SELECT u.id,u.empid,u.firstname,u.lastname,u.name,u.email,u.status,u.department,u.verified,
             COALESCE(r.name,'User') AS role
      FROM users u
      LEFT JOIN user_roles ur ON ur.user_id=u.id
@@ -505,6 +878,7 @@ app.get("/api/users", { preHandler: authenticate }, async (request: any, reply) 
 const createUserSchema = z.object({
   firstname: z.string().trim().min(1).max(255),
   lastname: z.string().trim().max(255).default(""),
+  empid: z.string().trim().max(255).default(""),
   email: z.string().trim().email().max(255).toLowerCase(),
   password: z.string().min(8).max(255),
   department: z.string().max(255).default(""),
@@ -521,10 +895,16 @@ app.post("/api/users", { preHandler: authenticate }, async (request: any, reply)
   try {
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)", [61001]);
-    const duplicate = await client.query("SELECT id FROM users WHERE lower(email)=lower($1)", [parsed.data.email]);
+    const duplicate = await client.query(
+      `SELECT id FROM users
+       WHERE lower(email)=lower($1)
+          OR lower(empid)=lower($1)
+          OR ($2<>'' AND (lower(empid)=lower($2) OR lower(email)=lower($2)))`,
+      [parsed.data.email,parsed.data.empid]
+    );
     if (duplicate.rows[0]) {
       await client.query("ROLLBACK");
-      return reply.code(409).send({ error: "An account with this email already exists." });
+      return reply.code(409).send({ error: "Email or employee ID is already in use." });
     }
 
     const role = await client.query(
@@ -552,9 +932,19 @@ app.post("/api/users", { preHandler: authenticate }, async (request: any, reply)
     const name = [parsed.data.firstname, parsed.data.lastname].filter(Boolean).join(" ");
     await client.query(
       `INSERT INTO users
-       (id,firstname,lastname,name,email,password,status,department,verified,created_at,updated_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,false,NOW(),NOW())`,
-      [id, parsed.data.firstname, parsed.data.lastname || null, name, parsed.data.email, password, parsed.data.status, parsed.data.department || null]
+       (id,firstname,lastname,empid,name,email,password,status,department,verified,created_at,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,false,NOW(),NOW())`,
+      [
+        id,
+        parsed.data.firstname,
+        parsed.data.lastname || null,
+        parsed.data.empid || null,
+        name,
+        parsed.data.email,
+        password,
+        parsed.data.status,
+        parsed.data.department || null
+      ]
     );
     await client.query("INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)", [id, role.rows[0].id]);
     await client.query("COMMIT");
@@ -566,6 +956,110 @@ app.post("/api/users", { preHandler: authenticate }, async (request: any, reply)
   } finally {
     client.release();
   }
+});
+
+const updateUserSchema = z.object({
+  firstname: z.string().trim().min(1).max(255),
+  lastname: z.string().trim().max(255).default(""),
+  empid: z.string().trim().max(255).default(""),
+  email: z.string().trim().email().max(255).toLowerCase(),
+  department: z.string().max(255).default(""),
+  role: z.enum(["Admin", "Agent", "Corporate", "User", "superadmin"]),
+  status: z.enum(["1", "0"])
+});
+
+app.put("/api/users/:id", { preHandler: authenticate }, async (request: any, reply) => {
+  if (request.user.principal !== "employee") return reply.code(403).send({ error: "Employees only" });
+  const parsed = updateUserSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send(parsed.error.flatten());
+  const id = Number((request.params as Record<string,string>).id);
+  if (!Number.isInteger(id) || id < 1) return reply.code(400).send({ error: "Invalid user." });
+  if (String(request.user.sub) === String(id) && parsed.data.status === "0") {
+    return reply.code(400).send({ error:"You cannot deactivate your own account." });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [61001]);
+    const user = await client.query("SELECT id FROM users WHERE id=$1 FOR UPDATE", [id]);
+    if (!user.rows[0]) {
+      await client.query("ROLLBACK");
+      return reply.code(404).send({ error: "User not found." });
+    }
+    const duplicate = await client.query(
+      `SELECT id FROM users
+       WHERE id<>$3 AND (
+         lower(email)=lower($1)
+         OR lower(empid)=lower($1)
+         OR ($2<>'' AND (lower(empid)=lower($2) OR lower(email)=lower($2)))
+       )`,
+      [parsed.data.email,parsed.data.empid,id]
+    );
+    if (duplicate.rows[0]) {
+      await client.query("ROLLBACK");
+      return reply.code(409).send({ error: "Email or employee ID is already in use." });
+    }
+    const role = await client.query(
+      "SELECT id FROM roles WHERE name=$1 AND guard_name='web' LIMIT 1",
+      [parsed.data.role]
+    );
+    if (!role.rows[0]) {
+      await client.query("ROLLBACK");
+      return reply.code(400).send({ error: "Selected role is not available." });
+    }
+    if (parsed.data.department) {
+      const department = await client.query(
+        "SELECT id FROM departments WHERE name=$1 AND status='1'",
+        [parsed.data.department]
+      );
+      if (!department.rows[0]) {
+        await client.query("ROLLBACK");
+        return reply.code(400).send({ error: "Selected department is not available." });
+      }
+    }
+    const name = [parsed.data.firstname,parsed.data.lastname].filter(Boolean).join(" ");
+    await client.query(
+      `UPDATE users
+       SET firstname=$1,lastname=$2,empid=$3,name=$4,email=$5,department=$6,status=$7,updated_at=NOW()
+       WHERE id=$8`,
+      [
+        parsed.data.firstname,
+        parsed.data.lastname || null,
+        parsed.data.empid || null,
+        name,
+        parsed.data.email,
+        parsed.data.department || null,
+        parsed.data.status,
+        id
+      ]
+    );
+    await client.query("DELETE FROM user_roles WHERE user_id=$1", [id]);
+    await client.query("INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)", [id,role.rows[0].id]);
+    await client.query("COMMIT");
+    return { success:true };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    app.log.error({ err:error }, "Failed to update user");
+    return reply.code(500).send({ error:"Failed to update user." });
+  } finally {
+    client.release();
+  }
+});
+
+app.patch("/api/users/:id/status", { preHandler: authenticate }, async (request: any, reply) => {
+  if (request.user.principal !== "employee") return reply.code(403).send({ error: "Employees only" });
+  const id = Number((request.params as Record<string,string>).id);
+  if (!Number.isInteger(id) || id < 1) return reply.code(400).send({ error: "Invalid user." });
+  if (String(request.user.sub) === String(id)) {
+    return reply.code(400).send({ error:"You cannot deactivate your own account." });
+  }
+  const updated = await pool.query(
+    "UPDATE users SET status='0',updated_at=NOW() WHERE id=$1 RETURNING id",
+    [id]
+  );
+  if (!updated.rows[0]) return reply.code(404).send({ error:"User not found." });
+  return { success:true };
 });
 
 app.get("/api/departments", { preHandler: authenticate }, async (request: any, reply) => {
@@ -608,6 +1102,44 @@ app.post("/api/departments", { preHandler: authenticate }, async (request: any, 
     await client.query("ROLLBACK");
     app.log.error({ err: error }, "Failed to create department");
     return reply.code(500).send({ error: "Failed to create department." });
+  } finally {
+    client.release();
+  }
+});
+
+app.put("/api/departments/:id", { preHandler: authenticate }, async (request: any, reply) => {
+  if (request.user.principal !== "employee") return reply.code(403).send({ error: "Employees only" });
+  const parsed = createDepartmentSchema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send(parsed.error.flatten());
+  const id = Number((request.params as Record<string, string>).id);
+  if (!Number.isInteger(id) || id < 1) return reply.code(400).send({ error: "Invalid department." });
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock($1)", [61002]);
+    const duplicate = await client.query(
+      "SELECT id FROM departments WHERE lower(name)=lower($1) AND id<>$2",
+      [parsed.data.name, id]
+    );
+    if (duplicate.rows[0]) {
+      await client.query("ROLLBACK");
+      return reply.code(409).send({ error: "A department with this name already exists." });
+    }
+    const updated = await client.query(
+      "UPDATE departments SET name=$1,status=$2,updated_at=NOW() WHERE id=$3",
+      [parsed.data.name, parsed.data.status, id]
+    );
+    if (updated.rowCount === 0) {
+      await client.query("ROLLBACK");
+      return reply.code(404).send({ error: "Department not found." });
+    }
+    await client.query("COMMIT");
+    return { success: true };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    app.log.error({ err: error }, "Failed to update department");
+    return reply.code(500).send({ error: "Failed to update department." });
   } finally {
     client.release();
   }
@@ -658,12 +1190,34 @@ app.patch("/api/notifications/read", { preHandler: authenticate }, async (reques
 
 app.get("/api/reports/summary", { preHandler: authenticate }, async (request: any, reply) => {
   if (request.user.principal !== "employee") return reply.code(403).send({ error: "Employees only" });
+  const query = request.query as Record<string, string>;
   const values: unknown[] = [];
-  let where = "";
+  const filters: string[] = [];
   if (isPersonalEmployee(request)) {
     values.push(request.user.sub);
-    where = "WHERE creator_user_id=$1";
+    filters.push(`creator_user_id=$${values.length}`);
   }
+  if (query.status) {
+    values.push(query.status);
+    filters.push(`status=$${values.length}`);
+  }
+  if (query.priority) {
+    values.push(query.priority);
+    filters.push(`priority=$${values.length}`);
+  }
+  if (query.categoryId) {
+    values.push(Number(query.categoryId));
+    filters.push(`category_id=$${values.length}`);
+  }
+  if (query.dateFrom) {
+    values.push(query.dateFrom);
+    filters.push(`created_at >= $${values.length}::date`);
+  }
+  if (query.dateTo) {
+    values.push(query.dateTo);
+    filters.push(`created_at < ($${values.length}::date + INTERVAL '1 day')`);
+  }
+  const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
   const { rows } = await pool.query(
     `SELECT
        COUNT(*)::int AS total_tickets,
@@ -694,10 +1248,16 @@ app.get("/api/reports/recent-tickets", { preHandler: authenticate }, async (requ
 
 app.get("/api/settings", { preHandler: authenticate }, async (request: any, reply) => {
   if (request.user.principal !== "employee") return reply.code(403).send({ error: "Employees only" });
-  const { rows } = await pool.query(
-    `SELECT key,value,updated_at FROM system_settings ORDER BY key LIMIT 500`
-  );
-  return rows;
+  try {
+    await ensureEmailSettings();
+    const { rows } = await pool.query(
+      `SELECT key,value,updated_at FROM system_settings ORDER BY key LIMIT 500`
+    );
+    return rows;
+  } catch (error) {
+    app.log.error({ err:error }, "Failed to load settings");
+    return reply.code(500).send({ error:"Unable to load settings. Check the API database configuration." });
+  }
 });
 
 const updateSettingSchema = z.object({
@@ -724,6 +1284,46 @@ app.patch("/api/settings", { preHandler: authenticate }, async (request: any, re
   );
   if (!rows[0]) return reply.code(404).send({ error: "Setting not found" });
   return rows[0];
+});
+
+app.post("/api/settings/test-email", { preHandler: authenticate }, async (request: any, reply) => {
+  if (
+    request.user.principal !== "employee"
+    || String(request.user.role ?? "").toLowerCase() !== "superadmin"
+  ) {
+    return reply.code(403).send({ error: "Super admin access required" });
+  }
+  const schema=z.object({ recipient:z.string().trim().email() });
+  const parsed=schema.safeParse(request.body);
+  if (!parsed.success) return reply.code(400).send({ error:"Valid recipient email is required." });
+  const { rows }=await pool.query(
+    "SELECT key,value FROM system_settings WHERE key LIKE 'mail_%'"
+  );
+  const settings=Object.fromEntries(rows.map(row=>[String(row.key),row.value ?? ""]));
+  if (!settings.mail_host || !settings.mail_from_address) {
+    return reply.code(400).send({ error:"Configure SMTP host and from address first." });
+  }
+  try {
+    const transport=nodemailer.createTransport({
+      host:settings.mail_host,
+      port:Number(settings.mail_port || 587),
+      secure:settings.mail_secure === "1",
+      auth: settings.mail_username ? {
+        user:settings.mail_username,
+        pass:settings.mail_password || ""
+      } : undefined
+    });
+    await transport.sendMail({
+      from:`"${settings.mail_from_name || "IT Helpdesk"}" <${settings.mail_from_address}>`,
+      to:parsed.data.recipient,
+      subject:"IT Helpdesk SMTP test",
+      html:"<p>This is a test email from your IT Helpdesk notification settings.</p>"
+    });
+    return { success:true };
+  } catch (error) {
+    app.log.error({ err:error }, "SMTP test failed");
+    return reply.code(500).send({ error:"Unable to send test email. Check SMTP settings." });
+  }
 });
 
 app.get("/api/approval/status", { preHandler: authenticate }, async (_request, reply) => {

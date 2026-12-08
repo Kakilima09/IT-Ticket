@@ -134,12 +134,12 @@ export default function RoleDashboard({
 
   const metrics=useMemo(()=>{
     const values=[
-      {label:personal?"My tickets":"All tickets",value:summary?.total_tickets??0,caption:personal?"Tickets you created":"In the helpdesk",tone:"blue",icon:"◫"},
-      {label:"Needs attention",value:(summary?.new_tickets??0)+(summary?.on_hold_tickets??0),caption:"New or on hold",tone:"amber",icon:"◷"},
-      {label:"In progress",value:summary?.in_progress_tickets??0,caption:"Being worked on",tone:"violet",icon:"↗"},
-      {label:"Resolved",value:summary?.closed_tickets??0,caption:"Successfully closed",tone:"green",icon:"✓"}
+      {label:personal?"My tickets":"All tickets",value:summary?.total_tickets??0,caption:personal?"Tickets you created":"In the helpdesk",tone:"blue",icon:"◫",href:"/tickets"},
+      {label:"Needs attention",value:(summary?.new_tickets??0)+(summary?.on_hold_tickets??0),caption:"New or on hold",tone:"amber",icon:"◷",href:"/tickets?status=attention"},
+      {label:"In progress",value:summary?.in_progress_tickets??0,caption:"Being worked on",tone:"violet",icon:"↗",href:"/tickets?status=Inprogress"},
+      {label:"Resolved",value:summary?.closed_tickets??0,caption:"Successfully closed",tone:"green",icon:"✓",href:"/tickets?status=Closed"}
     ];
-    if(admin) values.push({label:"Active users",value:summary?.user_count??0,caption:"Employee accounts",tone:"blue",icon:"♙"});
+    if(admin) values.push({label:"Active users",value:summary?.user_count??0,caption:"Employee accounts",tone:"blue",icon:"♙",href:"/users"});
     return values;
   },[summary,admin,personal]);
 
@@ -177,16 +177,19 @@ export default function RoleDashboard({
             <h1>Welcome back, {name}</h1>
             <p>{description}</p>
           </div>
-          <Link className="role-primary-action" href={technician?"/tickets/assign":"/tickets"}>
-            {technician?"Review assignments":"View tickets"} <span>→</span>
-          </Link>
+          <div className="role-dashboard-actions">
+            <Link className="role-primary-action" href={technician?"/tickets/assign":"/tickets"}>
+              {technician?"Review assignments":"View tickets"} <span>→</span>
+            </Link>
+            <Link className="text-action" href="/profile">Edit profile</Link>
+          </div>
         </div>
 
         {error&&<div className="role-dashboard-error" role="alert">{error}</div>}
 
         <div className={`role-metrics ${admin?"admin-metrics":""}`}>
           {metrics.map(metric=>(
-            <article className="role-metric-card" key={metric.label}>
+            <Link className="role-metric-card" href={metric.href} key={metric.label}>
               <div className={`role-metric-icon ${metric.tone}`}>{metric.icon}</div>
               <div className="role-metric-main">
                 <span>{metric.label}</span>
@@ -194,7 +197,7 @@ export default function RoleDashboard({
                 <small>{metric.caption}</small>
               </div>
               <span className="role-metric-trend">LIVE</span>
-            </article>
+            </Link>
           ))}
         </div>
 

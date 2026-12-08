@@ -30,7 +30,7 @@ export default function TicketsPage() {
   const [error,setError]=useState("");
   const [isSuperAdmin,setIsSuperAdmin]=useState(false);
 
-  async function loadTickets(event?:FormEvent<HTMLFormElement>) {
+  async function loadTickets(event?:FormEvent<HTMLFormElement>,statusOverride?:string) {
     event?.preventDefault();
     const token=localStorage.getItem("it-helpdesk-token");
     if(!token){window.location.href="/login";return;}
@@ -40,7 +40,8 @@ export default function TicketsPage() {
     setTickets([]);
     const params=new URLSearchParams({limit:"50"});
     if(search.trim()) params.set("search",search.trim());
-    if(status) params.set("status",status);
+    const selectedStatus=statusOverride??status;
+    if(selectedStatus) params.set("status",selectedStatus);
 
     try {
       const response=await fetch(`${API_URL}/api/tickets?${params}`,{headers:{Authorization:`Bearer ${token}`}});
@@ -63,7 +64,11 @@ export default function TicketsPage() {
         setIsSuperAdmin(String(user.role??"").toLowerCase()==="superadmin");
       }catch{}
     }
-    void loadTickets();
+    const queryStatus=new URLSearchParams(window.location.search).get("status")??"";
+    const allowedStatuses=["New","Inprogress","On-Hold","Re-Open","Closed","attention"];
+    const initialStatus=allowedStatuses.includes(queryStatus)?queryStatus:"";
+    setStatus(initialStatus);
+    void loadTickets(undefined,initialStatus);
   },[]);
 
   return (
@@ -95,6 +100,7 @@ export default function TicketsPage() {
               <span>Status</span>
               <select value={status} onChange={event=>setStatus(event.target.value)}>
                 <option value="">All statuses</option>
+                <option value="attention">Needs attention</option>
                 <option value="New">New</option>
                 <option value="Inprogress">In progress</option>
                 <option value="On-Hold">On hold</option>

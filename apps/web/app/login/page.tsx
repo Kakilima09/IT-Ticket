@@ -31,7 +31,7 @@ export default function LoginPage() {
       const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:4000"}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password, principal: "employee" })
+        body: JSON.stringify({ identifier:email, password, principal: "employee" })
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error ?? "Login failed");
@@ -70,7 +70,9 @@ export default function LoginPage() {
               <h1>Resolve faster.<br/><span>Stay connected.</span></h1>
               <div className="visual-ticket">
                 <div className="ticket-lines">
-                  <span/><span/><span/>
+                  <strong>Need urgent login assistance?</strong>
+                  <span>Contact IT Service Desk at ext. 10061</span>
+                  <span>or email itindovisual@indovisual.co.id</span>
                 </div>
                 <div className="ticket-chip"><span>TI</span><strong>LIVE</strong></div>
               </div>
@@ -99,10 +101,10 @@ export default function LoginPage() {
             {error && <div className="login-error" role="alert"><span>!</span>{error}</div>}
 
             <label className="modern-field">
-              <span>Email address</span>
+              <span>Email or Employee ID / NIK</span>
               <div>
                 <TechIcon name="mail" size={18}/>
-                <input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="name@company.com" autoComplete="email" required />
+                <input type="text" value={email} onChange={event => setEmail(event.target.value)} placeholder="name@company.com or employee ID" autoComplete="username" required />
               </div>
             </label>
 

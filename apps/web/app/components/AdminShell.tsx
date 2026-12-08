@@ -34,6 +34,12 @@ export default function AdminShell({
       .then(response => response.ok ? response.json() : { count: 0 })
       .then(data => setUnreadNotifications(Number(data.count ?? 0)))
       .catch(() => setUnreadNotifications(0));
+    const handleProfileUpdated=(event:Event)=>{
+      const detail=(event as CustomEvent<{name?:string}>).detail;
+      if(detail?.name)setName(detail.name);
+    };
+    window.addEventListener("it-helpdesk-profile-updated",handleProfileUpdated);
+    return ()=>window.removeEventListener("it-helpdesk-profile-updated",handleProfileUpdated);
   }, []);
 
   function logout() {
@@ -51,6 +57,7 @@ export default function AdminShell({
   const isDashboard = pathname === "/dashboard" || pathname.endsWith("-dashboard");
   const navItems = [
     { href:"/dashboard", label:"Dashboard", show:true },
+    { href:"/profile", label:"My Profile", show:normalizedRole!=="customer" },
     { href:"/tickets", label:"Ticket List", show:true },
     { href:"/tickets/new", label:"Create Ticket", show:!isSuperAdmin },
     { href:"/tickets/assign", label:"Ticket Assignment", show:isAdmin || isSupervisor || isTechnician },

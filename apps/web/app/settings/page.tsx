@@ -17,6 +17,8 @@ export default function SettingsPage() {
   const [isSuperAdmin,setIsSuperAdmin]=useState(false);
   const [loading,setLoading]=useState(true);
   const [savingKey,setSavingKey]=useState("");
+  const [testRecipient,setTestRecipient]=useState("");
+  const [testingEmail,setTestingEmail]=useState(false);
   const [error,setError]=useState("");
   const [success,setSuccess]=useState("");
 
@@ -34,8 +36,9 @@ export default function SettingsPage() {
 
     fetch(`${API_URL}/api/settings`,{headers:{Authorization:`Bearer ${token}`}})
       .then(async response=>{
-        if(!response.ok) throw new Error("Unable to load settings.");
-        return response.json();
+        const data=await response.json().catch(()=>({}));
+        if(!response.ok) throw new Error(typeof data.error==="string"?data.error:"Unable to load settings.");
+        return data;
       })
       .then((data:Setting[])=>{
         const rows=Array.isArray(data)?data:[];
@@ -71,6 +74,40 @@ export default function SettingsPage() {
     }
   }
 
+  async function testEmail() {
+    const token=localStorage.getItem("it-helpdesk-token");
+    if(!token){window.location.href="/login";return;}
+    setTestingEmail(true);
+    setError("");
+    setSuccess("");
+    try {
+      const response=await fetch(`${API_URL}/api/settings/test-email`,{
+        method:"POST",
+        headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
+        body:JSON.stringify({recipient:testRecipient})
+      });
+      const data=await response.json();
+      if(!response.ok) throw new Error(typeof data.error==="string"?data.error:"Unable to send test email.");
+      setSuccess("Test email sent successfully.");
+    } catch(cause) {
+      setError(cause instanceof Error?cause.message:"Unable to send test email.");
+    } finally {
+      setTestingEmail(false);
+    }
+  }
+
+  const mailKeys=[
+    "mail_enabled","mail_host","mail_port","mail_secure","mail_username","mail_password","mail_from_address","mail_from_name"
+  ];
+  const templateKeys=["email_template_subject","email_template_body"];
+  const mailSettings=settings.filter(setting=>mailKeys.includes(setting.key));
+  const templateSettings=settings.filter(setting=>templateKeys.includes(setting.key));
+  const otherSettings=settings.filter(setting=>!mailKeys.includes(setting.key)&&!templateKeys.includes(setting.key));
+
+  function getSetting(key:string) {
+    return settings.find(setting=>setting.key===key);
+  }
+
   return (
     <AdminShell title="Settings">
       <div className="settings-page">
@@ -85,10 +122,75 @@ export default function SettingsPage() {
         {error&&<div className="dashboard-alert" role="alert">{error}</div>}
         {success&&<div className="dashboard-success" role="status">{success}</div>}
 
+        {!loading&&mailSettings.length>0&&(
+          <section className="role-panel settings-panel">
+            <div className="role-panel-heading">
+              <div><span>Email notification</span><h2>SMTP settings</h2></div>
+            </div>
+            <div className="email-settings-grid">
+              {mailKeys.map(key=>{
+                const setting=getSetting(key);
+                if(!setting)return null;
+                const isEnabled=key==="mail_enabled";
+                const isSecure=key==="mail_secure";
+                const isPassword=key==="mail_password";
+                return <label key={key}>
+                  <span>{key.replace(/^mail_/,"").replace(/_/g," ")}</span>
+                  {(isEnabled||isSecure)?(
+                    <select
+                      value={drafts[key]??"0"}
+                      disabled={!isSuperAdmin}
+                      onChange={event=>setDrafts(current=>({...current,[key]:event.target.value}))}
+                    >
+                      <option value="1">Enabled</option><option value="0">Disabled</option>
+                    </select>
+                  ):(
+                    <input
+                      type={isPassword?"password":key==="mail_port"?"number":"text"}
+                      value={drafts[key]??""}
+                      disabled={!isSuperAdmin}
+                      onChange={event=>setDrafts(current=>({...current,[key]:event.target.value}))}
+                    />
+                  )}
+                  {isSuperAdmin&&<button
+                    type="button"
+                    className="settings-save-button"
+                    disabled={Boolean(savingKey)||(drafts[key]??"")===(setting.value??"")}
+                    onClick={()=>void saveSetting(setting)}
+                  >{savingKey===key?"Saving…":"Save"}</button>}
+                </label>;
+              })}
+            </div>
+            {isSuperAdmin&&<div className="email-test-row">
+              <label><span>Test recipient</span><input type="email" value={testRecipient} onChange={event=>setTestRecipient(event.target.value)} placeholder="user@example.com"/></label>
+              <button type="button" className="settings-save-button" disabled={testingEmail||!testRecipient} onClick={()=>void testEmail()}>{testingEmail?"Sending…":"Send test email"}</button>
+            </div>}
+          </section>
+        )}
+
+        {!loading&&templateSettings.length>0&&(
+          <section className="role-panel settings-panel">
+            <div className="role-panel-heading"><div><span>Email notification</span><h2>Email template</h2></div></div>
+            <div className="email-template-form">
+              {templateKeys.map(key=>{
+                const setting=getSetting(key);
+                if(!setting)return null;
+                const isBody=key==="email_template_body";
+                return <label key={key}>
+                  <span>{isBody?"HTML template":"Subject template"}</span>
+                  {isBody?<textarea value={drafts[key]??""} disabled={!isSuperAdmin} onChange={event=>setDrafts(current=>({...current,[key]:event.target.value}))}/>:<input value={drafts[key]??""} disabled={!isSuperAdmin} onChange={event=>setDrafts(current=>({...current,[key]:event.target.value}))}/>}
+                  {isSuperAdmin&&<button type="button" className="settings-save-button" disabled={Boolean(savingKey)||(drafts[key]??"")===(setting.value??"")} onClick={()=>void saveSetting(setting)}>{savingKey===key?"Saving…":"Save"}</button>}
+                </label>;
+              })}
+              <p className="email-template-help">Available variables: <code>{"{{ticket_id}}"}</code>, <code>{"{{subject}}"}</code>, <code>{"{{status}}"}</code>, <code>{"{{message}}"}</code></p>
+            </div>
+          </section>
+        )}
+
         <section className="role-panel settings-panel">
           <div className="role-panel-heading">
             <div><span>System configuration</span><h2>Settings</h2></div>
-            <span className="ticket-list-count">{loading?"Loading…":`${settings.length} ${settings.length===1?"setting":"settings"}`}</span>
+            <span className="ticket-list-count">{loading?"Loading…":`${otherSettings.length} ${otherSettings.length===1?"setting":"settings"}`}</span>
           </div>
           <div className="table-wrap">
             <table className="settings-table">
@@ -96,7 +198,7 @@ export default function SettingsPage() {
                 <tr><th>Key</th><th>Value</th>{isSuperAdmin&&<th>Action</th>}</tr>
               </thead>
               <tbody>
-                {settings.map(setting=>(
+                {otherSettings.map(setting=>(
                   <tr key={setting.key}>
                     <td><strong>{setting.key}</strong></td>
                     <td>
@@ -121,7 +223,7 @@ export default function SettingsPage() {
                     </td>}
                   </tr>
                 ))}
-                {!loading&&settings.length===0&&(
+                {!loading&&otherSettings.length===0&&(
                   <tr><td className="settings-empty" colSpan={isSuperAdmin?3:2}>No settings are configured.</td></tr>
                 )}
               </tbody>

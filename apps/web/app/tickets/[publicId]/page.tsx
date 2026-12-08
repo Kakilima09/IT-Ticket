@@ -6,7 +6,16 @@ import AdminShell from "../../components/AdminShell";
 
 type Comment = { id:number; comment:string; user_name:string|null; customer_name:string|null };
 type TicketData = {
-  ticket:{ subject:string; message:string; status:string; priority:string|null; category_name:string|null; created_at:string };
+  ticket:{
+    subject:string;
+    message:string;
+    status:string;
+    priority:string|null;
+    category_name:string|null;
+    created_at:string;
+    requester_name:string|null;
+    requester_email:string|null;
+  };
   comments:Comment[];
 };
 
@@ -130,6 +139,8 @@ export default function TicketDetailPage({params}:{params:Promise<{publicId:stri
             <div className="ticket-detail-meta">
               <span>Priority <strong>{data.ticket.priority??"Medium"}</strong></span>
               <span>Created <strong>{formatDate(data.ticket.created_at)}</strong></span>
+              {canManageTicket&&<span>Requester <strong>{data.ticket.requester_name??"Unknown"}</strong></span>}
+              {canManageTicket&&data.ticket.requester_email&&<span>Email <strong>{data.ticket.requester_email}</strong></span>}
             </div>
             {canManageTicket&&<div className="ticket-status-controls">
               <label>
